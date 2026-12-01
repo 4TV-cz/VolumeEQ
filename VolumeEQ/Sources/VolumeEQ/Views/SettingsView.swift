@@ -48,6 +48,13 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Menu Panel") {
+                Toggle("Keep the menu panel open while an equalizer editor is open", isOn: Binding(
+                    get: { model.keepsPanelOpenWhileEditing },
+                    set: { model.setKeepsPanelOpenWhileEditing($0) }
+                ))
+            }
+
             Section {
                 Toggle("Use volume keys for outputs without volume control", isOn: Binding(
                     get: { model.volumeKeysEnabled },
@@ -87,7 +94,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 520)
+        .frame(width: 480, height: 580)
         .onAppear { model.refreshPermission() }
     }
 

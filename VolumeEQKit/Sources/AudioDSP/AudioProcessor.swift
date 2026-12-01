@@ -77,6 +77,9 @@ public final class AudioProcessor: @unchecked Sendable {
     private var smoothing = 1.0
     private var isPrimed = false
 
+    /// Per-band level measurement for the EQ editor (off unless `setAnalyzerBands` is called).
+    private let analyzer: BandAnalyzer
+
     public init(sampleRate: Double = 48_000, parameters: ProcessorParameters = .neutral) {
         lock = .allocate(capacity: 1)
         lock.initialize(to: os_unfair_lock())
@@ -90,6 +93,7 @@ public final class AudioProcessor: @unchecked Sendable {
         statesRight.initialize(repeating: BiquadState(), count: Self.maxFilters)
         self.parameters = parameters
         controlSampleRate = sampleRate
+        analyzer = BandAnalyzer(sampleRate: sampleRate)
         stage(parameters, sampleRate: sampleRate, resetState: true)
     }
 
@@ -114,6 +118,23 @@ public final class AudioProcessor: @unchecked Sendable {
     public func setSampleRate(_ sampleRate: Double) {
         guard sampleRate > 0 else { return }
         stage(currentParameters, sampleRate: sampleRate, resetState: true)
+        analyzer.setSampleRate(sampleRate)
+    }
+
+    // MARK: Band analyzer
+
+    /// Starts measuring the level around these centre frequencies (≈ one octave each), before and after
+    /// processing. Pass an empty array to switch the analyzer off.
+    public func setAnalyzerBands(_ frequencies: [Double]) {
+        analyzer.configure(frequencies: frequencies)
+    }
+
+    public var analyzerBands: [Double] { analyzer.bandFrequencies }
+
+    /// Peak level per analyzer band (linear) since the previous call: `input` before processing, `output` after
+    /// (EQ, volume, limiter). Resets them. Use a single reader.
+    public func consumeSpectrum() -> (input: [Float], output: [Float]) {
+        analyzer.consume()
     }
 
     /// Peak levels (linear, 0…1+) observed since the previous call.
@@ -162,6 +183,7 @@ public final class AudioProcessor: @unchecked Sendable {
         let targetLeft = targetGains.left, targetRight = targetGains.right
         var gainLeft = currentGains.left, gainRight = currentGains.right
         var peakInput: Float = 0, peakLeft: Float = 0, peakRight: Float = 0
+        let analyzing = analyzer.beginBlock()
 
         for frame in 0..<frameCount {
             gainLeft += (targetLeft - gainLeft) * k
@@ -182,6 +204,9 @@ public final class AudioProcessor: @unchecked Sendable {
                 l = Self.softClip(l)
                 r = Self.softClip(r)
             }
+            if analyzing {
+                analyzer.analyze(input: 0.5 * (Double(inLeft) + Double(inRight)), output: 0.5 * (l + r))
+            }
             let outLeft = Float(l), outRight = Float(r)
             left[frame] = outLeft
             right[frame] = outRight
@@ -193,6 +218,7 @@ public final class AudioProcessor: @unchecked Sendable {
         if abs(targetLeft - gainLeft) < 1e-6 { gainLeft = targetLeft }
         if abs(targetRight - gainRight) < 1e-6 { gainRight = targetRight }
         currentGains = (gainLeft, gainRight)
+        if analyzing { analyzer.endBlock() }
         publishMeters(Meters(input: peakInput, outputLeft: peakLeft, outputRight: peakRight))
     }
 

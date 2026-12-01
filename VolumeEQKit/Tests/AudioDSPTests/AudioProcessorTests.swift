@@ -145,3 +145,65 @@ import Testing
         #expect(AudioProcessor.softClip(-10) >= -1)
     }
 }
+
+@Suite struct BandAnalyzerTests {
+    let sampleRate = 48_000.0
+
+    func sine(_ frequency: Double, amplitude: Float, count: Int = 48_000) -> [Float] {
+        (0..<count).map { amplitude * Float(sin(2 * Double.pi * frequency * Double($0) / sampleRate)) }
+    }
+
+    func run(_ processor: AudioProcessor, _ samples: [Float]) {
+        var left = samples, right = samples
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                var offset = 0
+                while offset < l.count {
+                    let count = min(512, l.count - offset)
+                    processor.process(left: l.baseAddress! + offset, right: r.baseAddress! + offset, frameCount: count)
+                    offset += count
+                }
+            }
+        }
+    }
+
+    @Test func bandPassPeaksAtCentreAtUnity() {
+        let c = BiquadCoefficients.bandPass(frequency: 1_000, q: 1.41, sampleRate: sampleRate)
+        #expect(abs(c.magnitude(at: 1_000, sampleRate: sampleRate) - 1) < 1e-9)
+        #expect(c.magnitude(at: 4_000, sampleRate: sampleRate) < 0.35) // two octaves away: < -9 dB
+    }
+
+    @Test func toneLightsUpItsOwnBand() {
+        let processor = AudioProcessor(sampleRate: sampleRate)
+        processor.setAnalyzerBands([250, 1_000, 4_000])
+        run(processor, sine(1_000, amplitude: 0.5))
+        let spectrum = processor.consumeSpectrum()
+        #expect(spectrum.output.count == 3)
+        #expect(abs(spectrum.output[1] - 0.5) < 0.03)
+        #expect(spectrum.output[0] < 0.2 && spectrum.output[2] < 0.2)
+        #expect(processor.consumeSpectrum().output == [0, 0, 0]) // consumed
+    }
+
+    @Test func outputBandsShowTheEqualizerBoost() {
+        var eq = EqualizerSettings(isEnabled: true, isAutoPreampEnabled: false)
+        eq.setGain(6, forBand: 5) // +6 dB at 1 kHz
+        let processor = AudioProcessor(sampleRate: sampleRate, parameters: ProcessorParameters(equalizers: [eq]))
+        processor.setAnalyzerBands(EqualizerSettings.graphicFrequencies)
+        run(processor, sine(1_000, amplitude: 0.2))
+        let spectrum = processor.consumeSpectrum()
+        let gain = Decibels.fromLinear(Double(spectrum.output[5] / spectrum.input[5]))
+        #expect(abs(gain - 6) < 0.5)
+    }
+
+    @Test func analyzerOffByDefaultAndCanBeSwitchedOff() {
+        let processor = AudioProcessor(sampleRate: sampleRate)
+        run(processor, sine(1_000, amplitude: 0.5, count: 4_800))
+        #expect(processor.consumeSpectrum().output.isEmpty)
+        processor.setAnalyzerBands([1_000])
+        run(processor, sine(1_000, amplitude: 0.5, count: 4_800))
+        #expect(processor.consumeSpectrum().output.count == 1)
+        processor.setAnalyzerBands([])
+        run(processor, sine(1_000, amplitude: 0.5, count: 4_800))
+        #expect(processor.consumeSpectrum().output.isEmpty)
+    }
+}

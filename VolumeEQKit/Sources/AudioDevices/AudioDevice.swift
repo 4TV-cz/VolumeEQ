@@ -217,6 +217,35 @@ extension AudioDevice {
         }
     }
 
+    /// The gain the device's own volume control and mute apply to everything played on it, as linear factors per
+    /// channel (1 = unchanged, 0 = silent). nil if the device has no hardware volume control.
+    ///
+    /// This is applied inside the device, after any process tap, so meters that measure in a tap must be scaled by it
+    /// to show what actually reaches the speakers.
+    public func hardwareOutputGain() -> (left: Float, right: Float)? {
+        if isMuted(.output) == true { return (0, 0) }
+        func gain(_ element: AudioObjectPropertyElement) -> Float? {
+            let scalar = AudioObject.address(kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeOutput, element: element)
+            if AudioObject.has(id, scalar), let value = try? AudioObject.get(id, scalar, as: Float32.self), value <= 0 {
+                return 0 // bottom of the range: silent, whatever the dB floor says
+            }
+            let decibels = AudioObject.address(kAudioDevicePropertyVolumeDecibels, scope: kAudioObjectPropertyScopeOutput, element: element)
+            guard AudioObject.has(id, decibels), let value = try? AudioObject.get(id, decibels, as: Float32.self) else {
+                return nil
+            }
+            return value.isFinite ? powf(10, value / 20) : 0
+        }
+        let main = gain(kAudioObjectPropertyElementMain)
+        let left = gain(1), right = gain(2)
+        switch (main, left, right) {
+        case let (main?, left?, right?): return (main * left, main * right)
+        case let (main?, _, _): return (main, main)
+        case let (nil, left?, right?): return (left, right)
+        case let (nil, left?, nil): return (left, left)
+        default: return nil
+        }
+    }
+
     /// Volume addresses the HAL exposes so callers can listen for changes (main element plus channels).
     public func volumeAddresses(_ direction: AudioDirection) -> [AudioObjectPropertyAddress] {
         let elements = [kAudioObjectPropertyElementMain] + channelElements(direction)

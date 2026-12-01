@@ -358,8 +358,12 @@ notified about changes.
 
 ### Step 7 — UI and state
 
-* `MenuBarExtra(.window)` panel: output/input pickers and sliders, system EQ toggle, per-app rows (mute, 0–200 %
-  slider with a snap at 100 %, expandable output picker, balance, EQ toggle, reset).
+* Menu bar panel (`StatusItemController`: an `NSStatusItem` plus a borderless, translucent `NSPanel` hosting SwiftUI):
+  output/input pickers and sliders, output EQ with preset dropdown, per-app rows (mute, 0–200 % slider with a snap at
+  100 %, expandable output picker, balance, EQ toggle, reset), stereo meters. It replaces SwiftUI's `MenuBarExtra`,
+  which always closes when another window takes focus: *Settings → Keep the menu panel open while an equalizer editor
+  is open* (default on) keeps it up next to the EQ editor. The app uses a plain AppKit entry point (`VolumeEQMain`),
+  because SwiftUI's `App` lifecycle would open a placeholder window at launch.
 * EQ editor and Settings open as AppKit-managed windows (`WindowPresenter`), so this `LSUIElement` app controls
   activation itself.
 * Persistence: `SettingsStore` (UserDefaults, JSON). Per-app settings are keyed by bundle ID and only stored when they

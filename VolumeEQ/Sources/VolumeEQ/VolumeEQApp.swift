@@ -1,40 +1,70 @@
 import AppKit
 import os
-import SwiftUI
 
 // Note: this target avoids `@State`. In the macOS 27 SDK `@State` is a compiler macro whose plugin ships only
 // with Xcode, so using it would break Command-Line-Tools-only builds. Long-lived state lives in `MixerModel`.
-@main
-struct VolumeEQApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    // The App value is created once per launch, so a plain reference keeps the model alive.
-    private let model: MixerModel
 
-    init() {
+/// Plain AppKit entry point. VolumeEQ manages all of its windows itself (menu bar panel, equalizer editors,
+/// settings), so it doesn't use SwiftUI's `App` lifecycle, which would open a placeholder window at launch.
+/// SwiftUI is used for the views inside those windows.
+@main
+enum VolumeEQMain {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var model: MixerModel?
+    private var statusItem: StatusItemController?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
         // Exit before touching any audio if another VolumeEQ is already running: it owns the taps.
         guard SingleInstanceLock.acquire() else {
             Logger(subsystem: "VolumeEQ", category: "app")
                 .notice("Another VolumeEQ is already running (see \(SingleInstanceLock.lockPath, privacy: .public)); exiting")
             exit(0)
         }
-        model = MixerModel()
-        model.start()
-    }
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarContentView()
-                .environment(model)
-        } label: {
-            Image(systemName: model.menuBarSymbol)
-        }
-        .menuBarExtraStyle(.window)
-    }
-}
-
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationWillFinishLaunching(_ notification: Notification) {
         // The bundled app sets LSUIElement; this also keeps unbundled `swift run` builds out of the Dock.
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.makeMainMenu()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let model = MixerModel()
+        model.start()
+        self.model = model
+        statusItem = StatusItemController(model: model)
+    }
+
+    /// Never shown (menu bar app), but provides the standard shortcuts in VolumeEQ's windows:
+    /// ⌘Q, ⌘W and text editing (⌘X/⌘C/⌘V/⌘A) in the preset-name field.
+    private static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit VolumeEQ", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(withTitle: "VolumeEQ", action: nil, keyEquivalent: "").submenu = appMenu
+
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = editMenu
+
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        main.addItem(withTitle: "Window", action: nil, keyEquivalent: "").submenu = windowMenu
+
+        return main
     }
 }

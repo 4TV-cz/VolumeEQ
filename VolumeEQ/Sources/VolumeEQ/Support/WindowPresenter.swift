@@ -10,11 +10,26 @@ final class WindowPresenter {
     static let shared = WindowPresenter()
 
     private var windows: [String: NSWindow] = [:]
+    static let editorPrefix = "eq."
+    /// Posted (object: the window) whenever a window is shown, so the menu panel can decide whether to close even
+    /// if macOS doesn't make the new window key (for example when VolumeEQ isn't allowed to activate).
+    static let didShowWindow = Notification.Name("VolumeEQ.WindowPresenter.didShowWindow")
+
+    /// Whether `window` is an equalizer editor.
+    func isEditorWindow(_ window: NSWindow) -> Bool {
+        windows.contains { $0.key.hasPrefix(Self.editorPrefix) && $0.value === window }
+    }
+
+    /// Whether any equalizer editor is on screen.
+    var hasVisibleEditor: Bool {
+        windows.contains { $0.key.hasPrefix(Self.editorPrefix) && $0.value.isVisible }
+    }
 
     func show<Content: View>(id: String, title: String, @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
+            NotificationCenter.default.post(name: Self.didShowWindow, object: window)
             return
         }
         let window = NSWindow(contentViewController: NSHostingController(rootView: content()))
@@ -25,5 +40,6 @@ final class WindowPresenter {
         windows[id] = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        NotificationCenter.default.post(name: Self.didShowWindow, object: window)
     }
 }

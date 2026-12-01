@@ -28,6 +28,7 @@ struct EqualizerView: View {
 
             ResponseCurveView(equalizer: equalizer)
                 .frame(height: 110)
+            LiveMeterCaption(target: target)
 
             HStack(alignment: .bottom, spacing: 6) {
                 BandColumn(
@@ -43,9 +44,12 @@ struct EqualizerView: View {
                         label: Self.label(for: band.frequency),
                         detail: Self.detail(for: band.type),
                         value: binding({ $0.bands[index].gain }, { $0.setGain($1, forBand: index) }),
-                        range: EqualizerSettings.gainRange
-                    )
-                    .disabled(!band.type.usesGain)
+                        range: EqualizerSettings.gainRange,
+                        isEditable: band.type.usesGain
+                    ) {
+                        BandMeter(target: target, index: index)
+                            .frame(width: 7)
+                    }
                 }
             }
             .frame(height: 220)
@@ -56,7 +60,9 @@ struct EqualizerView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(18)
-        .frame(width: max(600, CGFloat(equalizer.bands.count) * 46 + 160))
+        .frame(width: max(640, CGFloat(equalizer.bands.count) * 56 + 160))
+        // Live band meters run only while this window is on screen.
+        .background(WindowVisibilityReader { visible in model.setEditorVisible(target, visible) })
     }
 
     // MARK: Helpers
@@ -95,25 +101,38 @@ struct EqualizerView: View {
     }
 }
 
-struct BandColumn: View {
+/// One slider column: value, slider (with an optional live meter beside it), frequency label.
+struct BandColumn<Meter: View>: View {
     let label: String
     var detail: String?
     @Binding var value: Double
     let range: ClosedRange<Double>
+    var isEditable = true
+    @ViewBuilder var meter: Meter
 
     var body: some View {
         VStack(spacing: 6) {
             Text(String(format: "%+.1f", value))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-            VerticalSlider(value: $value, range: range)
-                .onTapGesture(count: 2) { value = 0 }
+            HStack(spacing: 3) {
+                VerticalSlider(value: $value, range: range)
+                    .onTapGesture(count: 2) { value = 0 }
+                    .disabled(!isEditable)
+                meter
+            }
             Text(label)
                 .font(.caption.monospacedDigit())
             Text(detail ?? " ")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .frame(width: 40)
+        .frame(width: Meter.self == EmptyView.self ? 40 : 50)
+    }
+}
+
+extension BandColumn where Meter == EmptyView {
+    init(label: String, detail: String? = nil, value: Binding<Double>, range: ClosedRange<Double>) {
+        self.init(label: label, detail: detail, value: value, range: range) { EmptyView() }
     }
 }

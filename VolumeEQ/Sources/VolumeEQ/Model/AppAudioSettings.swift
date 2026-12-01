@@ -72,6 +72,7 @@ final class SettingsStore {
         static let deviceSettings = "deviceSettings"
         static let customPresets = "customPresets"
         static let volumeKeysEnabled = "volumeKeysEnabled"
+        static let keepPanelOpenWhileEditing = "keepPanelOpenWhileEditing"
         static let legacySystemEqualizer = "systemEqualizer" // ≤ 0.1: one EQ for all devices
     }
 
@@ -105,6 +106,12 @@ final class SettingsStore {
     var volumeKeysEnabled: Bool {
         get { defaults.bool(forKey: Key.volumeKeysEnabled) }
         set { defaults.set(newValue, forKey: Key.volumeKeysEnabled) }
+    }
+
+    /// Keep the menu panel open while an equalizer editor is open (default on).
+    var keepPanelOpenWhileEditing: Bool {
+        get { defaults.object(forKey: Key.keepPanelOpenWhileEditing) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.keepPanelOpenWhileEditing) }
     }
 
     /// Returns (and deletes) the single system-wide EQ saved by version 0.1, for migration.

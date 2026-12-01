@@ -97,7 +97,12 @@ enum CLI {
             try device.setVolume(percent / 100, role.direction)
         }
         guard let value = device.volume(role.direction) else { throw CLIError("\(device.name) has no volume control.") }
-        print("\(device.name): \(Int((value * 100).rounded()))%")
+        var line = "\(device.name): \(Int((value * 100).rounded()))%"
+        if role.direction == .output, let gain = device.hardwareOutputGain() {
+            let describe = { (g: Float) in g > 0 ? String(format: "%.1f dB", 20 * log10(g)) : "silent" }
+            line += "  (device gain L \(describe(gain.left)) / R \(describe(gain.right)))"
+        }
+        print(line)
     }
 
     static func mute(_ arguments: [String]) throws {

@@ -34,12 +34,30 @@ struct MenuBarContentView: View {
 
     private var footer: some View {
         HStack {
-            Button("Settings…") { SettingsView.present(model: model) }
+            FooterIconButton(symbol: "gearshape", label: "Settings…") { SettingsView.present(model: model) }
             Spacer()
-            Button("Quit VolumeEQ") { NSApp.terminate(nil) }
+            FooterIconButton(symbol: "rectangle.portrait.and.arrow.right", label: "Quit VolumeEQ") { NSApp.terminate(nil) }
+        }
+    }
+}
+
+/// Icon-only footer button; the label is the tooltip and the VoiceOver name.
+struct FooterIconButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .font(.callout)
+        .foregroundStyle(.secondary)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
