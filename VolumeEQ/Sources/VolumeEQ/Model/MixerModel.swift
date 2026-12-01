@@ -1,0 +1,759 @@
+import AppKit
+import AudioDevices
+import AudioDSP
+import AudioTaps
+import CoreAudio
+import Observation
+import os
+
+enum EqualizerTarget: Hashable {
+    /// The EQ of an output device: applies to everything played on it.
+    case device(uid: String, name: String)
+    case app(bundleID: String, name: String)
+
+    var title: String {
+        switch self {
+        case .device(_, let name): "\(name) — Output EQ"
+        case .app(_, let name): "\(name) — Equalizer"
+        }
+    }
+
+    var windowID: String {
+        switch self {
+        case .device(let uid, _): "eq.device.\(uid)"
+        case .app(let bundleID, _): "eq.app.\(bundleID)"
+        }
+    }
+}
+
+private let log = Logger(subsystem: "VolumeEQ", category: "model")
+
+/// The app's single source of truth: mirrors Core Audio state, owns user settings and keeps the
+/// process taps in sync with them.
+@MainActor
+@Observable
+final class MixerModel {
+    // MARK: Devices
+    private(set) var outputDevices: [AudioDevice] = []
+    private(set) var inputDevices: [AudioDevice] = []
+    private(set) var defaultOutput: AudioDevice?
+    private(set) var defaultInput: AudioDevice?
+    /// Hardware volume, or VolumeEQ's software volume for devices without a volume control.
+    private(set) var outputVolume: Float = 0
+    private(set) var outputMuted = false
+    /// The default output has no hardware volume control, so VolumeEQ applies the volume in software.
+    private(set) var outputUsesSoftwareVolume = false
+    private(set) var inputVolume: Float = 0
+    private(set) var inputMuted = false
+
+    // MARK: Apps & settings
+    /// Apps shown in the menu: playing now, played recently, or customised.
+    private(set) var apps: [AudioApp] = []
+    private(set) var appSettings: [String: AppAudioSettings]
+    private(set) var deviceSettings: [String: OutputDeviceSettings]
+    private(set) var customPresets: [CustomPreset]
+    private(set) var tapErrors: [String: String] = [:]
+    private(set) var permission: AudioCapturePermission.Status = .unknown
+    /// UI state: app rows whose detail area is open (kept while the menu panel is closed).
+    private(set) var expandedApps: Set<String> = []
+
+    // MARK: Volume keys
+    private(set) var volumeKeysEnabled: Bool
+    private(set) var accessibilityTrusted = VolumeKeyMonitor.isTrusted
+
+    /// Live levels for the UI (separate object, so meter updates don't re-render everything).
+    let meters = LevelMeters()
+
+    /// How long an app stays listed after it stops playing.
+    static let recentActivityWindow: TimeInterval = 60
+    /// Monitor key for the output device's listen-only tap.
+    static let outputMonitorKey = "__output__"
+    static let silenceMessage =
+        "No audio reached VolumeEQ for 5 s, so normal playback was restored. Allow System Audio Recording for VolumeEQ in Privacy & Security, then change a setting to retry."
+
+    @ObservationIgnored private var allApps: [AudioApp] = []
+    @ObservationIgnored private var lastActive: [String: Date] = [:]
+    @ObservationIgnored private var softwareVolumeDevices: Set<String> = []
+    @ObservationIgnored private let coordinator = TapCoordinator()
+    /// Listen-only taps that feed the meters while the menu is open (never mute or change audio).
+    @ObservationIgnored private let monitors = TapCoordinator()
+    /// The processing routes from the last reconcile (which apps/outputs VolumeEQ is processing).
+    @ObservationIgnored private var processingRoutes: [String: TapCoordinator.Route] = [:]
+    @ObservationIgnored private let store: SettingsStore
+    @ObservationIgnored private var systemListeners: [AudioPropertyListener] = []
+    @ObservationIgnored private var volumeListeners: [AudioPropertyListener] = []
+    @ObservationIgnored private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
+    @ObservationIgnored private var housekeepingTimer: Timer?
+    @ObservationIgnored private var meterTimer: Timer?
+    @ObservationIgnored private var metersVisible = false
+    @ObservationIgnored private var processReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var iconCache: [String: NSImage] = [:]
+    @ObservationIgnored private var watchdog = SilenceWatchdog()
+    @ObservationIgnored private var blockedKeys: Set<String> = []
+    @ObservationIgnored private var silenceHints: [String: String] = [:]
+    @ObservationIgnored private var watchdogPeaks: [String: AudioProcessor.Meters] = [:]
+    @ObservationIgnored private var logPeaks: [String: AudioProcessor.Meters] = [:]
+    @ObservationIgnored private var lastWatchdogTick = Date()
+    @ObservationIgnored private var lastMeterTick = Date()
+    @ObservationIgnored private var lastLogTick = Date()
+    @ObservationIgnored private lazy var volumeKeys = VolumeKeyMonitor { [weak self] key, fine in
+        self?.handleVolumeKey(key, fineStep: fine) ?? false
+    }
+    @ObservationIgnored private let hud = VolumeHUD()
+
+    init(store: SettingsStore = SettingsStore()) {
+        self.store = store
+        appSettings = store.appSettings
+        deviceSettings = store.deviceSettings
+        customPresets = store.customPresets
+        volumeKeysEnabled = store.volumeKeysEnabled
+    }
+
+    func start() {
+        monitors.teardownDelay = .seconds(15) // reopening the menu soon after reuses them
+        installSystemListeners()
+        reloadDevices()
+        migrateLegacySystemEqualizer()
+        reloadProcesses()
+        refreshPermission()
+        if volumeKeysEnabled { volumeKeys.start() }
+
+        housekeepingTimer = Self.makeTimer(interval: 5) { [weak self] in self?.housekeeping() }
+        scheduleMeterTimer()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.store.flush()
+                self?.coordinator.removeAll()
+                self?.monitors.removeAll()
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Devices need a moment to come back after wake.
+                _ = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    self?.rebuildAudioState(reason: "wake from sleep")
+                }
+            }
+        }
+    }
+
+    // MARK: - Device volume
+
+    func setVolume(_ value: Float, direction: AudioDirection) {
+        let value = min(max(value, 0), 1)
+        if direction == .output, outputUsesSoftwareVolume, let device = defaultOutput {
+            updateDeviceSettings(device.uid) {
+                $0.softwareVolume = Double(value)
+                if value > 0 { $0.softwareMuted = false }
+            }
+            refreshVolumes()
+            return
+        }
+        guard let device = direction == .output ? defaultOutput : defaultInput else { return }
+        try? device.setVolume(value, direction)
+        if value > 0, device.isMuted(direction) == true {
+            try? device.setMuted(false, direction)
+        }
+        refreshVolumes()
+    }
+
+    func toggleMute(direction: AudioDirection) {
+        if direction == .output, outputUsesSoftwareVolume, let device = defaultOutput {
+            updateDeviceSettings(device.uid) { $0.softwareMuted.toggle() }
+            refreshVolumes()
+            return
+        }
+        guard let device = direction == .output ? defaultOutput : defaultInput else { return }
+        try? device.setMuted(!(device.isMuted(direction) ?? false), direction)
+        refreshVolumes()
+    }
+
+    func canAdjustVolume(_ direction: AudioDirection) -> Bool {
+        if direction == .output && outputUsesSoftwareVolume { return true }
+        return (direction == .output ? defaultOutput : defaultInput)?.canSetVolume(direction) == true
+    }
+
+    func selectDefault(_ device: AudioDevice, direction: AudioDirection) {
+        try? AudioSystem.setDefaultDevice(device.id, for: direction == .output ? .output : .input)
+        reloadDevices()
+    }
+
+    var menuBarSymbol: String {
+        if outputMuted || outputVolume == 0 { return "speaker.slash.fill" }
+        if outputVolume < 0.34 { return "speaker.wave.1.fill" }
+        if outputVolume < 0.67 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    // MARK: - Volume keys
+
+    func setVolumeKeysEnabled(_ enabled: Bool) {
+        volumeKeysEnabled = enabled
+        store.volumeKeysEnabled = enabled
+        if enabled { volumeKeys.start() } else { volumeKeys.stop() }
+        accessibilityTrusted = VolumeKeyMonitor.isTrusted
+    }
+
+    func openAccessibilitySettings() {
+        NSWorkspace.shared.open(VolumeKeyMonitor.accessibilitySettingsURL)
+    }
+
+    var volumeKeysActive: Bool { volumeKeys.isRunning }
+
+    /// Volume keys only control VolumeEQ's software volume; devices with a hardware control stay with macOS.
+    private func handleVolumeKey(_ key: VolumeKey, fineStep: Bool) -> Bool {
+        guard outputUsesSoftwareVolume, let device = defaultOutput else { return false }
+        let step: Float = fineStep ? 1 / 64 : 1 / 16
+        switch key {
+        case .up: setVolume(min(1, (outputVolume / step).rounded() * step + step), direction: .output)
+        case .down: setVolume(max(0, (outputVolume / step).rounded() * step - step), direction: .output)
+        case .mute: toggleMute(direction: .output)
+        }
+        hud.show(volume: outputVolume, isMuted: outputMuted, deviceName: device.name)
+        return true
+    }
+
+    // MARK: - Per-app settings
+
+    func settings(for app: AudioApp) -> AppAudioSettings {
+        appSettings[app.bundleID] ?? AppAudioSettings()
+    }
+
+    func setVolume(_ volume: Double, for app: AudioApp) {
+        // Snap to 100 % so users can easily return to "untouched" (which removes the tap).
+        let snapped = abs(volume - 1) < 0.03 ? 1 : volume
+        updateSettings(app.bundleID) { $0.volume = snapped }
+    }
+
+    func toggleMute(_ app: AudioApp) {
+        updateSettings(app.bundleID) { $0.isMuted.toggle() }
+    }
+
+    func setBalance(_ balance: Double, for app: AudioApp) {
+        let snapped = abs(balance) < 0.05 ? 0 : balance
+        updateSettings(app.bundleID) { $0.balance = snapped }
+    }
+
+    func setOutputDevice(_ uid: String?, for app: AudioApp) {
+        updateSettings(app.bundleID) { $0.outputDeviceUID = uid }
+    }
+
+    func toggleExpanded(_ app: AudioApp) {
+        if expandedApps.remove(app.bundleID) == nil {
+            expandedApps.insert(app.bundleID)
+        }
+    }
+
+    func reset(_ app: AudioApp) {
+        updateSettings(app.bundleID) { $0 = AppAudioSettings() }
+    }
+
+    func resetAllApps() {
+        appSettings = [:]
+        store.appSettings = appSettings
+        blockedKeys.removeAll()
+        reconcileTaps()
+    }
+
+    func icon(for app: AudioApp) -> NSImage {
+        if let cached = iconCache[app.bundleID] { return cached }
+        let icon = NSRunningApplication(processIdentifier: app.pid)?.icon
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
+                .map { NSWorkspace.shared.icon(forFile: $0.path) }
+            ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
+            ?? NSImage()
+        iconCache[app.bundleID] = icon
+        return icon
+    }
+
+    // MARK: - Equalizers & presets
+
+    /// The EQ target for the current default output device.
+    var defaultOutputTarget: EqualizerTarget? {
+        defaultOutput.map { .device(uid: $0.uid, name: $0.name) }
+    }
+
+    func equalizer(for target: EqualizerTarget) -> EqualizerSettings {
+        switch target {
+        case .device(let uid, _): deviceSettings[uid]?.equalizer ?? EqualizerSettings()
+        case .app(let bundleID, _): appSettings[bundleID]?.equalizer ?? EqualizerSettings()
+        }
+    }
+
+    func setEqualizer(_ equalizer: EqualizerSettings, for target: EqualizerTarget) {
+        switch target {
+        case .device(let uid, _): updateDeviceSettings(uid) { $0.equalizer = equalizer }
+        case .app(let bundleID, _): updateSettings(bundleID) { $0.equalizer = equalizer }
+        }
+    }
+
+    @discardableResult
+    func saveCustomPreset(named name: String, from equalizer: EqualizerSettings) -> CustomPreset {
+        var stored = equalizer
+        stored.presetName = name
+        stored.isEnabled = true
+        let preset = CustomPreset(name: name, equalizer: stored)
+        customPresets.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        customPresets.append(preset)
+        customPresets.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        store.customPresets = customPresets
+        return preset
+    }
+
+    func deleteCustomPreset(_ preset: CustomPreset) {
+        customPresets.removeAll { $0.id == preset.id }
+        store.customPresets = customPresets
+    }
+
+    // MARK: - Permission
+
+    func refreshPermission() {
+        let status = AudioCapturePermission.status
+        accessibilityTrusted = VolumeKeyMonitor.isTrusted
+        if volumeKeysEnabled && !volumeKeys.isRunning && accessibilityTrusted {
+            volumeKeys.start()
+        }
+        guard status != permission else { return }
+        permission = status
+        if status == .authorized { blockedKeys.removeAll() }
+        reconcileTaps()
+    }
+
+    func openPrivacySettings() {
+        NSWorkspace.shared.open(AudioCapturePermission.settingsURL)
+    }
+
+    // MARK: - Meters (single reader of the processors' peak meters)
+
+    /// The menu panel is open: update meters at 30 Hz, otherwise once a second for the watchdog only.
+    func setMetersVisible(_ visible: Bool) {
+        guard visible != metersVisible else { return }
+        metersVisible = visible
+        if !visible { meters.clear() }
+        scheduleMeterTimer()
+        reconcileMonitors()
+    }
+
+    /// While the menu is open, every playing app and the output get a level reading: processed ones from their
+    /// processing tap, the rest from a listen-only monitor tap.
+    private func reconcileMonitors() {
+        guard metersVisible, permission != .denied, let defaultUID = defaultOutput?.uid else {
+            monitors.apply([:])
+            return
+        }
+        var routes: [String: TapCoordinator.Route] = [:]
+        if processingRoutes[TapCoordinator.systemKey] == nil, let ownProcess = AudioProcessList.currentProcessObjectID {
+            // Everything headed to the output except VolumeEQ's own (already metered) per-app streams.
+            let processed = processingRoutes.values.flatMap { route -> [AudioObjectID] in
+                if case .processes(let ids) = route.target { return ids }
+                return []
+            }
+            routes[Self.outputMonitorKey] = TapCoordinator.Route(
+                name: "VolumeEQ Meter Output",
+                target: .outputDevice(uid: defaultUID, excluding: [ownProcess] + processed),
+                outputDeviceUID: defaultUID,
+                mode: .monitor
+            )
+        }
+        for app in apps where app.isPlaying && processingRoutes[app.bundleID] == nil {
+            routes[app.bundleID] = TapCoordinator.Route(
+                name: "VolumeEQ Meter \(app.name)",
+                target: .processes(app.processObjectIDs),
+                outputDeviceUID: defaultUID,
+                mode: .monitor
+            )
+        }
+        // A processing tap replaces its monitor right away (no grace period needed).
+        for key in monitors.activeKeys where routes[key] == nil
+            && (processingRoutes[key] != nil || (key == Self.outputMonitorKey && processingRoutes[TapCoordinator.systemKey] != nil)) {
+            monitors.remove(key)
+        }
+        monitors.apply(routes)
+    }
+
+    private func scheduleMeterTimer() {
+        meterTimer?.invalidate()
+        meterTimer = Self.makeTimer(interval: metersVisible ? 1.0 / 30 : 1) { [weak self] in self?.pollMeters() }
+    }
+
+    /// A repeating main-thread timer that also fires while the user drags a slider.
+    ///
+    /// `Timer.scheduledTimer` only runs in the run loop's default mode; during mouse tracking the main run loop is
+    /// in `.eventTracking` mode, which would freeze the meters until the slider is released. `.common` covers both.
+    private static func makeTimer(interval: TimeInterval, _ action: @escaping @MainActor () -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        timer.tolerance = interval * 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+
+    private func pollMeters() {
+        let readings = coordinator.consumeMeters()
+        let monitorReadings = monitors.consumeMeters()
+        for (key, reading) in readings {
+            watchdogPeaks[key] = (watchdogPeaks[key] ?? .silent).merged(with: reading)
+            logPeaks[key] = (logPeaks[key] ?? .silent).merged(with: reading)
+        }
+        for (key, reading) in monitorReadings {
+            logPeaks["monitor " + key] = (logPeaks["monitor " + key] ?? .silent).merged(with: reading)
+        }
+        let now = Date()
+        if metersVisible {
+            meters.update(displayLevels(readings, monitorReadings), elapsed: now.timeIntervalSince(lastMeterTick))
+        }
+        lastMeterTick = now
+
+        let elapsed = now.timeIntervalSince(lastWatchdogTick)
+        if elapsed >= 1 {
+            runWatchdog(elapsed: elapsed)
+            watchdogPeaks.removeAll()
+            lastWatchdogTick = now
+        }
+        if now.timeIntervalSince(lastLogTick) >= 5 {
+            func format(_ level: Float) -> String {
+                let decibels = Decibels.fromLinear(Double(level))
+                return decibels.isFinite ? String(format: "%.1f", decibels) : "silent"
+            }
+            for (key, peaks) in logPeaks.sorted(by: { $0.key < $1.key }) {
+                log.info("Level \(key, privacy: .public): in \(format(peaks.input), privacy: .public) → out L \(format(peaks.outputLeft), privacy: .public) / R \(format(peaks.outputRight), privacy: .public) dBFS")
+            }
+            logPeaks.removeAll()
+            lastLogTick = now
+        }
+    }
+
+    /// Per-app levels (processing tap, else monitor) and the output level (loudest of everything playing on the
+    /// default output), keyed for `LevelMeters`.
+    private func displayLevels(
+        _ readings: [String: AudioProcessor.Meters],
+        _ monitorReadings: [String: AudioProcessor.Meters]
+    ) -> [String: StereoLevel] {
+        var display: [String: StereoLevel] = [:]
+        for app in apps {
+            if let reading = readings[app.bundleID] ?? monitorReadings[app.bundleID] {
+                display[app.bundleID] = StereoLevel(left: reading.outputLeft, right: reading.outputRight)
+            }
+        }
+        var output = readings[TapCoordinator.systemKey] ?? monitorReadings[Self.outputMonitorKey]
+        for (key, route) in processingRoutes where key != TapCoordinator.systemKey && route.outputDeviceUID == defaultOutput?.uid {
+            if let reading = readings[key] { output = (output ?? .silent).merged(with: reading) }
+        }
+        if let output {
+            display[TapCoordinator.systemKey] = StereoLevel(left: output.outputLeft, right: output.outputRight)
+        }
+        return display
+    }
+
+    /// Removes taps that receive only silence while their source plays (permission missing), so apps are
+    /// never left muted.
+    private func runWatchdog(elapsed: TimeInterval) {
+        let active = coordinator.activeKeys
+        var hints: [String: String] = [:]
+        var removed = false
+        for key in active {
+            let input = watchdogPeaks[key]?.input ?? 0
+            guard watchdog.update(key: key, inputPeak: input, sourceIsPlaying: sourceIsPlaying(key), elapsed: elapsed) else {
+                continue
+            }
+            switch permission {
+            case .authorized:
+                break // genuine digital silence
+            case .notDetermined:
+                hints[key] = "Waiting for System Audio Recording permission…"
+            case .denied, .unknown:
+                log.error("Tap \(key, privacy: .public) received only silence; removing it")
+                blockedKeys.insert(key)
+                watchdog.reset(key)
+                coordinator.remove(key)
+                removed = true
+            }
+        }
+        watchdog.retain(coordinator.activeKeys)
+        silenceHints = hints
+        if removed { reconcileTaps() } else { syncTapErrors(extra: [:]) }
+    }
+
+    private func sourceIsPlaying(_ key: String) -> Bool {
+        if key == TapCoordinator.systemKey {
+            return allApps.contains { $0.isPlaying && appSettings[$0.bundleID]?.needsTap != true }
+        }
+        return allApps.first { $0.bundleID == key }?.isPlaying ?? false
+    }
+
+    // MARK: - Core Audio observation
+
+    private func listen(
+        _ objectID: AudioObjectID,
+        _ address: AudioObjectPropertyAddress,
+        _ action: @escaping @MainActor @Sendable (MixerModel) -> Void
+    ) -> AudioPropertyListener? {
+        try? AudioPropertyListener(objectID: objectID, address: address, queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                action(self)
+            }
+        }
+    }
+
+    private func installSystemListeners() {
+        let system = AudioObject.system
+        systemListeners = [
+            listen(system, AudioObject.address(kAudioHardwarePropertyDevices)) { $0.reloadDevices() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyDefaultOutputDevice)) { $0.reloadDevices() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyDefaultInputDevice)) { $0.reloadDevices() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyProcessObjectList)) { $0.scheduleProcessReload() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyServiceRestarted)) {
+                $0.rebuildAudioState(reason: "coreaudiod restarted")
+            },
+        ].compactMap { $0 }
+    }
+
+    /// Throws away every tap and listener and rebuilds from scratch (after sleep or an audio-server restart,
+    /// when object IDs may be stale).
+    private func rebuildAudioState(reason: String) {
+        log.notice("Rebuilding audio state: \(reason, privacy: .public)")
+        coordinator.removeAll()
+        monitors.removeAll()
+        processListeners.removeAll()
+        volumeListeners.removeAll()
+        installSystemListeners()
+        reloadDevices()
+        reloadProcesses()
+    }
+
+    func reloadDevices() {
+        let devices = AudioSystem.devices()
+        outputDevices = devices.filter(\.hasOutput)
+        inputDevices = devices.filter(\.hasInput)
+        softwareVolumeDevices = Set(outputDevices.filter { !$0.canSetVolume(.output) }.map(\.uid))
+        let outputID = try? AudioSystem.defaultDeviceID(.output)
+        let inputID = try? AudioSystem.defaultDeviceID(.input)
+        defaultOutput = outputDevices.first { $0.id == outputID }
+        defaultInput = inputDevices.first { $0.id == inputID }
+        installVolumeListeners()
+        refreshVolumes()
+        reconcileTaps()
+    }
+
+    private func installVolumeListeners() {
+        var listeners: [AudioPropertyListener] = []
+        for (device, direction) in [(defaultOutput, AudioDirection.output), (defaultInput, .input)] {
+            guard let device else { continue }
+            for address in device.volumeAddresses(direction) {
+                if let listener = listen(device.id, address, { $0.refreshVolumes() }) {
+                    listeners.append(listener)
+                }
+            }
+        }
+        volumeListeners = listeners
+    }
+
+    private func refreshVolumes() {
+        if let device = defaultOutput, softwareVolumeDevices.contains(device.uid) {
+            let settings = deviceSettings[device.uid] ?? OutputDeviceSettings()
+            outputUsesSoftwareVolume = true
+            outputVolume = Float(settings.softwareVolume)
+            outputMuted = settings.softwareMuted
+        } else {
+            outputUsesSoftwareVolume = false
+            outputVolume = defaultOutput?.volume(.output) ?? 0
+            outputMuted = defaultOutput?.isMuted(.output) ?? false
+        }
+        inputVolume = defaultInput?.volume(.input) ?? 0
+        inputMuted = defaultInput?.isMuted(.input) ?? false
+    }
+
+    /// Coalesces bursts of process notifications (apps start several helpers at once).
+    private func scheduleProcessReload() {
+        processReloadTask?.cancel()
+        processReloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            self?.reloadProcesses()
+        }
+    }
+
+    func reloadProcesses() {
+        processReloadTask?.cancel()
+        let processes = AudioProcessList.all()
+        syncProcessListeners(processes.map(\.id))
+        allApps = AudioAppResolver.group(processes)
+        let now = Date()
+        for app in allApps where app.isPlaying {
+            lastActive[app.bundleID] = now
+        }
+        updateVisibleApps()
+        reconcileTaps()
+    }
+
+    private func syncProcessListeners(_ ids: [AudioObjectID]) {
+        let current = Set(ids)
+        for id in Array(processListeners.keys) where !current.contains(id) {
+            processListeners[id] = nil
+        }
+        for id in ids where processListeners[id] == nil {
+            processListeners[id] = listen(id, AudioObject.address(kAudioProcessPropertyIsRunningOutput)) {
+                $0.scheduleProcessReload()
+            }
+        }
+    }
+
+    private func updateVisibleApps() {
+        let now = Date()
+        let visible = allApps.filter { app in
+            app.isPlaying
+                || appSettings[app.bundleID]?.isDefault == false
+                || lastActive[app.bundleID].map { now.timeIntervalSince($0) < Self.recentActivityWindow } == true
+        }
+        if visible != apps { apps = visible }
+    }
+
+    private func housekeeping() {
+        updateVisibleApps()
+        refreshPermission()
+    }
+
+    // MARK: - Settings persistence
+
+    private func updateSettings(_ bundleID: String, _ mutate: (inout AppAudioSettings) -> Void) {
+        var settings = appSettings[bundleID] ?? AppAudioSettings()
+        mutate(&settings)
+        appSettings[bundleID] = settings.isDefault ? nil : settings
+        store.appSettings = appSettings
+        blockedKeys.remove(bundleID) // a deliberate change retries a tap the watchdog removed
+        reconcileTaps()
+    }
+
+    private func updateDeviceSettings(_ uid: String, _ mutate: (inout OutputDeviceSettings) -> Void) {
+        var settings = deviceSettings[uid] ?? OutputDeviceSettings()
+        mutate(&settings)
+        deviceSettings[uid] = settings.isDefault ? nil : settings
+        store.deviceSettings = deviceSettings
+        blockedKeys.remove(TapCoordinator.systemKey)
+        reconcileTaps()
+    }
+
+    /// Version 0.1 had one system-wide EQ; it becomes the EQ of the current default output device.
+    private func migrateLegacySystemEqualizer() {
+        guard let legacy = store.takeLegacySystemEqualizer(), let uid = defaultOutput?.uid,
+              deviceSettings[uid]?.equalizer == nil || deviceSettings[uid]?.equalizer == EqualizerSettings()
+        else { return }
+        log.notice("Migrated the system EQ to output device \(uid, privacy: .public)")
+        updateDeviceSettings(uid) { $0.equalizer = legacy }
+    }
+
+    // MARK: - Taps
+
+    /// What an output device adds to every stream played on it.
+    private struct OutputChain {
+        var equalizer: EqualizerSettings?
+        var gain = 1.0
+        var isMuted = false
+        var needsTap: Bool { equalizer != nil || abs(gain - 1) > 0.001 || isMuted }
+    }
+
+    private func outputChain(for uid: String) -> OutputChain {
+        let settings = deviceSettings[uid] ?? OutputDeviceSettings()
+        let software = softwareVolumeDevices.contains(uid)
+        return OutputChain(
+            equalizer: settings.equalizer.isActive ? settings.equalizer : nil,
+            gain: software ? settings.softwareVolume : 1,
+            isMuted: software && settings.softwareMuted
+        )
+    }
+
+    /// Computes which taps should exist and hands that to the coordinator (which diffs against what runs).
+    private func reconcileTaps() {
+        guard let defaultUID = defaultOutput?.uid else {
+            coordinator.removeAll()
+            monitors.removeAll()
+            processingRoutes = [:]
+            syncTapErrors(extra: [:])
+            return
+        }
+        let availableOutputs = Set(outputDevices.map(\.uid))
+        var routes: [String: TapCoordinator.Route] = [:]
+        var tappedProcesses: [AudioObjectID] = []
+        var extraErrors: [String: String] = [:]
+
+        for app in allApps {
+            guard let settings = appSettings[app.bundleID], settings.needsTap else { continue }
+            if blockedKeys.contains(app.bundleID) {
+                extraErrors[app.bundleID] = Self.silenceMessage
+                continue
+            }
+            let output = settings.outputDeviceUID.flatMap { availableOutputs.contains($0) ? $0 : nil } ?? defaultUID
+            // Per-app taps bypass the device tap, so they apply their output device's chain themselves.
+            let chain = outputChain(for: output)
+            var equalizers: [EqualizerSettings] = []
+            if settings.equalizer.isActive { equalizers.append(settings.equalizer) }
+            if let deviceEQ = chain.equalizer { equalizers.append(deviceEQ) }
+            routes[app.bundleID] = TapCoordinator.Route(
+                name: "VolumeEQ \(app.name)",
+                target: .processes(app.processObjectIDs),
+                outputDeviceUID: output,
+                parameters: ProcessorParameters(
+                    volume: settings.volume * chain.gain,
+                    isMuted: settings.isMuted || chain.isMuted,
+                    balance: settings.balance,
+                    equalizers: equalizers
+                )
+            )
+            tappedProcesses += app.processObjectIDs
+        }
+
+        let chain = outputChain(for: defaultUID)
+        if chain.needsTap {
+            if blockedKeys.contains(TapCoordinator.systemKey) {
+                extraErrors[TapCoordinator.systemKey] = Self.silenceMessage
+            } else if let ownProcess = AudioProcessList.currentProcessObjectID {
+                routes[TapCoordinator.systemKey] = TapCoordinator.Route(
+                    name: "VolumeEQ Output",
+                    // Only audio headed to this device; excludes ourselves (feedback) and apps with their own tap.
+                    target: .outputDevice(uid: defaultUID, excluding: [ownProcess] + tappedProcesses),
+                    outputDeviceUID: defaultUID,
+                    parameters: ProcessorParameters(
+                        volume: chain.gain,
+                        isMuted: chain.isMuted,
+                        equalizers: chain.equalizer.map { [$0] } ?? []
+                    )
+                )
+            } else {
+                extraErrors[TapCoordinator.systemKey] = "Output processing unavailable: VolumeEQ has no audio object yet."
+            }
+        }
+
+        processingRoutes = permission == .denied ? [:] : routes
+        // Never tap without permission: muted-when-tapped apps would go silent.
+        if permission == .denied {
+            coordinator.removeAll()
+            for key in routes.keys {
+                extraErrors[key] = "Allow System Audio Recording for VolumeEQ in Privacy & Security."
+            }
+        } else {
+            coordinator.apply(routes)
+        }
+        syncTapErrors(extra: extraErrors)
+        updateVisibleApps()
+        reconcileMonitors()
+    }
+
+    private func syncTapErrors(extra: [String: String]) {
+        var errors = coordinator.errors.mapValues { "\($0)" }
+        errors.merge(extra) { current, _ in current }
+        errors.merge(silenceHints) { current, _ in current }
+        // Keep "blocked" messages visible between reconciles.
+        for key in blockedKeys where errors[key] == nil {
+            errors[key] = Self.silenceMessage
+        }
+        if errors != tapErrors { tapErrors = errors }
+    }
+}
