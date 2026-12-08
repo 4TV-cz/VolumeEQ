@@ -26,12 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingPanelRequest: PanelRequest?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Exit before touching any audio if another VolumeEQ is already running: it owns the taps.
-        guard SingleInstanceLock.acquire() else {
-            Logger(subsystem: "VolumeEQ", category: "app")
-                .notice("Another VolumeEQ is already running (see \(SingleInstanceLock.lockPath, privacy: .public)); exiting")
-            exit(0)
-        }
+        // Before touching any audio: only one VolumeEQ may run, since two would both tap the same apps.
+        SingleInstanceLock.becomeTheOnlyInstance()
         // The bundled app sets LSUIElement; this also keeps unbundled `swift run` builds out of the Dock.
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.makeMainMenu()
@@ -46,6 +42,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingPanelRequest = nil
             statusItem?.handle(request)
         }
+        // A second launch (another copy, `open -n`, the binary run directly) asks this one to show its panel.
+        DistributedNotificationCenter.default().addObserver(
+            forName: SingleInstanceLock.showPanelNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showPanel() }
+        }
+    }
+
+    /// Launched again from Finder or Spotlight while running: show the panel (there is no window to bring up).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return false
+    }
+
+    private func showPanel() {
+        guard let statusItem, !statusItem.isPanelOpen else { return }
+        statusItem.openPanel()
     }
 
     /// `volumeeq://panel[?rect=x,y,w,h&edge=bottom]` from another app (a dock or bar button): toggles the panel there.

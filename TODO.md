@@ -133,8 +133,11 @@ first.
 - [ ] **M** Volume keys (`VolumeKeyMonitor.swift:43`): the event tap filters every media key on the main thread; a
   tap killed by revoking Accessibility is never recreated; `stop()` doesn't invalidate the mach port; the trust
   prompt shows on every launch while missing.
-- [ ] **S** A second launch blocks 3 s and then exits silently, dropping its `volumeeq://` URL
-  (`SingleInstanceLock.swift:19`). Exit at once, and open the panel on `applicationShouldHandleReopen`.
+- [x] **S** A second launch blocked 3 s and then exited silently. Now Launch Services never starts a second copy
+  (`LSMultipleInstancesProhibited`; the running one shows its panel on reopen), and any other second process asks the
+  running one to show its panel at once before it exits. A copy with the old bundle ID is asked to quit (forced after
+  5 s). All four cases tried with the real app on 2026-12-08. A `volumeeq://` URL that launches a second process is
+  still not forwarded (Launch Services normally sends it to the running copy).
 - [ ] **S** **(verify)** A URL that launches the app is handled before the menu bar has placed the status item
   (`VolumeEQApp.swift:45`). Defer one run-loop turn.
 - [ ] **S** Silence watchdog false positives (`MixerModel.swift:554`, `:569`, `SilenceWatchdog.swift:17`):

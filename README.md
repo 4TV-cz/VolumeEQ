@@ -298,7 +298,13 @@ the Objective-C/Swift runtime. Parameters arrive through a preallocated mailbox 
 * Timers run in `RunLoop.Mode.common`, so meters keep moving while a slider is dragged.
 * `SettingsStore` keeps JSON in UserDefaults (writes debounced 400 ms). Per-app settings are keyed by bundle ID and
   stored only when they differ from the defaults; device settings are keyed by device UID.
-* A file lock (`SingleInstanceLock`) keeps a second copy from starting: only one instance may own the taps.
+* Only one VolumeEQ runs, since two would both tap the same apps (`SingleInstanceLock`):
+  * `LSMultipleInstancesProhibited`: opening the app again (Finder, Spotlight, `open -n`) reaches the running copy,
+    which shows its panel.
+  * A file lock with a fixed name (`$TMPDIR/VolumeEQ.lock`) catches every other way (another copy, the binary run
+    directly, `swift run`): the second process asks the running one to show its panel and exits.
+  * A copy with the old bundle ID (`com.example.VolumeEQ`) is asked to quit, and forced after 5 s; the new copy also
+    holds the old lock name, so an old copy started later exits.
 
 ---
 
