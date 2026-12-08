@@ -1,6 +1,7 @@
 KIT     := VolumeEQKit
 APP_PKG := VolumeEQ
 APP     := build/VolumeEQ.app
+BUNDLE_ID := $(shell plutil -extract CFBundleIdentifier raw $(APP_PKG)/Resources/Info.plist)
 
 # With only the Command Line Tools installed, SwiftPM does not find the Swift Testing macro plugin on its own.
 CLT_TESTING_PLUGINS := /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
@@ -34,7 +35,7 @@ app:
 	./scripts/bundle-app.sh
 
 run: app
-	-@osascript -e 'tell application id "com.example.VolumeEQ" to quit' 2>/dev/null
+	-@osascript -e 'tell application id "$(BUNDLE_ID)" to quit' 2>/dev/null
 	open -n $(APP)  # -n: don't hand off to the instance that is still quitting; the new one waits for its lock
 
 release:

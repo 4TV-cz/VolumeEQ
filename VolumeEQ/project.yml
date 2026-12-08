@@ -3,7 +3,7 @@
 # this file is the source of truth. Keep PRODUCT_BUNDLE_IDENTIFIER in sync with Resources/Info.plist.
 name: VolumeEQ
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.fourtv
   deploymentTarget:
     macOS: "14.2"
   createIntermediateGroups: true
@@ -37,7 +37,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: VolumeEQ
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.VolumeEQ
+        PRODUCT_BUNDLE_IDENTIFIER: com.fourtv.volumeeq
         INFOPLIST_FILE: Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Resources/VolumeEQ.entitlements

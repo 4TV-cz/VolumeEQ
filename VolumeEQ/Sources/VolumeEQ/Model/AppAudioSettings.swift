@@ -1,5 +1,6 @@
 import AudioDSP
 import Foundation
+import os
 
 /// What the user configured for one application (keyed by bundle ID, persisted across launches).
 struct AppAudioSettings: Codable, Equatable, Sendable {
@@ -74,8 +75,15 @@ final class SettingsStore {
         static let volumeKeysEnabled = "volumeKeysEnabled"
         static let keepPanelOpenWhileEditing = "keepPanelOpenWhileEditing"
         static let legacySystemEqualizer = "systemEqualizer" // ≤ 0.1: one EQ for all devices
+        static let importedLegacyDomain = "importedLegacyDomain"
+        static let all = [
+            appSettings, deviceSettings, customPresets, volumeKeysEnabled, keepPanelOpenWhileEditing,
+            legacySystemEqualizer,
+        ]
     }
 
+    /// The placeholder bundle ID (and so the UserDefaults domain) of builds before 2026-12-08.
+    static let legacyDomain = "com.example.VolumeEQ"
     static let writeDelay: Duration = .milliseconds(400)
 
     private let defaults: UserDefaults
@@ -84,8 +92,28 @@ final class SettingsStore {
     private var pendingWrites: [String: Data] = [:]
     private var flushTask: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard) {
+    /// - Parameter legacyDomain: a UserDefaults domain to copy settings from once (the old bundle ID's).
+    init(defaults: UserDefaults = .standard, legacyDomain: String? = SettingsStore.legacyDomain) {
         self.defaults = defaults
+        if let legacyDomain { importLegacyDomain(legacyDomain) }
+    }
+
+    /// Copies the settings saved under the old bundle ID, once. Keys that already exist here are kept. The old
+    /// domain is left untouched, so an older build still finds its settings.
+    private func importLegacyDomain(_ domain: String) {
+        guard domain != Bundle.main.bundleIdentifier,
+              !defaults.bool(forKey: Key.importedLegacyDomain),
+              let legacy = UserDefaults.standard.persistentDomain(forName: domain)
+        else { return }
+        var copied: [String] = []
+        for key in Key.all where defaults.object(forKey: key) == nil {
+            guard let value = legacy[key] else { continue }
+            defaults.set(value, forKey: key)
+            copied.append(key)
+        }
+        defaults.set(true, forKey: Key.importedLegacyDomain)
+        Logger(subsystem: "VolumeEQ", category: "settings")
+            .notice("Imported settings from \(domain, privacy: .public): \(copied.joined(separator: ", "), privacy: .public)")
     }
 
     var appSettings: [String: AppAudioSettings] {

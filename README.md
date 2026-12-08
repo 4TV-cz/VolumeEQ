@@ -236,8 +236,9 @@ run its tests.
 
 ### Make it yours
 
-1. Rename: replace `VolumeEQ` / `com.example.VolumeEQ` in `VolumeEQ/Resources/Info.plist`,
-   `VolumeEQ/project.yml` and the `Makefile` (and `AudioSystem.internalDeviceUIDPrefix`).
+1. Bundle ID: `com.fourtv.volumeeq` (`VolumeEQ/Resources/Info.plist`, `VolumeEQ/project.yml`; the Makefile and
+   scripts read it from the plist). Changing it resets the macOS permissions; settings saved under the previous ID
+   (`com.example.VolumeEQ`) are copied over once on first launch (`SettingsStore.legacyDomain`).
 2. Signing: `make app` signs with the shared local identity from `../_cert` (see `../_cert/README.md`), so
    permissions survive rebuilds. `SIGN_IDENTITY=- make app` forces ad-hoc; `make signing-cert` checks the identity.
 
@@ -351,7 +352,7 @@ See what the taps are doing: start/stop/errors, plus each tap's input → output
 
 | Symptom | Cause / fix |
 | --- | --- |
-| App goes silent as soon as you touch its slider | Permission not granted, so the tap delivers silence while the app is muted. Grant System Audio Recording, or `tccutil reset AudioCapture com.example.VolumeEQ` and retry. VolumeEQ removes taps when it detects `.denied`. |
+| App goes silent as soon as you touch its slider | Permission not granted, so the tap delivers silence while the app is muted. Grant System Audio Recording, or `tccutil reset AudioCapture com.fourtv.volumeeq` and retry. VolumeEQ removes taps when it detects `.denied`. |
 | Permission prompt after every rebuild | Ad-hoc signature. Check `make signing-cert`; `make app` should print "Signing with identity: AppBar Local Signing". |
 | "No audio reached VolumeEQ for 5 s…" under an app | The watchdog removed a silent tap (permission missing). Grant it, then move the app's slider to retry. |
 | Music app (e.g. Spotify) pauses a few seconds after you press play or move a slider | Usually **not** VolumeEQ: connected Bluetooth headphones with a wear sensor / Speak-to-Chat send an AVRCP *Pause* while not worn. Check the sender with `/usr/bin/log show --last 10m --predicate 'process == "mediaremoted" AND eventMessage CONTAINS "command = Pause"' \| grep -o "SenderBundleIdentifier = <[^>]*>"`; `com.apple.bluetoothd` means the headphones. Disconnect them or turn off their auto-pause. |

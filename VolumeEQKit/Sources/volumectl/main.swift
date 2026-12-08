@@ -212,7 +212,11 @@ enum CLI {
                 throw CLIError("No audio client with bundle id \(bundleID). Start playback, then run `volumectl apps`.")
             }
             name = app.name
-            target = .processes(app.processObjectIDs)
+            // volumectl itself belongs to the terminal app that started it: never tap our own output.
+            let own = AudioProcessList.currentProcessObjectID
+            let processes = app.processObjectIDs.filter { $0 != own }
+            guard !processes.isEmpty else { throw CLIError("\(app.name) has no audio processes besides volumectl.") }
+            target = .processes(processes)
         }
 
         let processor = AudioProcessor(parameters: parameters)

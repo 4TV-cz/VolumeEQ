@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>VolumeEQ</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.example.VolumeEQ</string>
+	<string>com.fourtv.volumeeq</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -20,7 +20,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>VolumeEQ panel</string>
+			<string>com.fourtv.volumeeq.panel</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>volumeeq</string>

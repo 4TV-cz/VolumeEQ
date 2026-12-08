@@ -11,22 +11,25 @@ first.
 
 ## Phase 0 — Ship what's done
 
-- [ ] **S** Commit the uncommitted work on `feat/live-meters-menu-panel`: release tooling (`scripts/release.sh`,
-  `scripts/install-app.sh`, Makefile `release` / `install`), the `volumeeq://panel` URL (`Support/PanelRequest.swift`),
-  and the Settings sidebar (`Views/Settings/`, `Support/BuildInfo.swift`, `Support/LoginItemController.swift`).
-- [ ] **M** Verify per-app processing end to end with real audio. Only the output-device EQ has been verified so far.
-  ```bash
-  swift run --package-path VolumeEQKit volumectl apps                      # a playing app's bundle ID
-  swift run --package-path VolumeEQKit volumectl tap com.spotify.client --volume 30
-  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --eq "Bass Boost"
-  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --device <other output UID>
-  ```
-  Then the same from the panel: per-app slider, EQ, output picker, reset.
-- [ ] **S** Verify software volume and the volume keys with an HDMI/DisplayPort output.
-- [ ] **S** Replace the placeholder bundle ID `com.example.VolumeEQ` (Info.plist, `Makefile:37`, `project.yml`,
-  README) before anyone else installs the app. Changing it resets the permissions and the UserDefaults domain.
+- [x] **S** Commit the uncommitted work on `feat/live-meters-menu-panel`: release tooling, the `volumeeq://panel` URL,
+  the Settings sidebar, README + TODO (4 commits, 2026-12-08).
+- [x] **M** Measure per-app processing with real audio (2026-12-08): a −40 dBFS test tone from `afplay` (grouped
+  under iTerm2), tapped and routed to another device (Microsoft Teams Audio, which also has an input channel):
+  - `volumectl tap … --volume 30` → −50.5 dBFS out, `--volume 50` → −46.0 dBFS (exact gain), with and without EQ.
+  - Through the app (`MixerModel` → `TapCoordinator` → `ProcessTap`) with a saved 30 % + output-device setting:
+    tap started in 18 ms, −40.0 → −50.5 dBFS.
+  - Fixed: `volumectl tap` tapped its own process when it belonged to the same app (the terminal).
+- [ ] **S** Listen: the tapped app's original sound is muted on the speakers, and the panel's per-app slider, EQ,
+  output picker and reset behave. (A meter on the speakers can't prove the mute: taps see audio before it is
+  muted.) Needs a person.
+- [ ] **S** Verify software volume and the volume keys with an HDMI/DisplayPort output (the DELL U3818DW has no
+  hardware volume). Needs a person.
+- [x] **S** Bundle ID `com.fourtv.volumeeq` (was the placeholder `com.example.VolumeEQ`): Info.plist, `project.yml`,
+  Makefile reads it from the plist. Settings are copied once from the old domain on first launch
+  (`SettingsStore.legacyDomain`; verified). macOS asks for System Audio Recording (and Accessibility for the volume
+  keys) again, and launch at login has to be switched on again.
 - [ ] **M** Device hot-plug test: Bluetooth headphones connecting mid-playback, unplugging a USB interface while an
-  app is processed.
+  app is processed. Needs a person.
 
 ## Phase 1 — Audible bugs
 
