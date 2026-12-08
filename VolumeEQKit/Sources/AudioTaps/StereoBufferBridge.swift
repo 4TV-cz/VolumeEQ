@@ -32,7 +32,10 @@ final class StereoBufferBridge: @unchecked Sendable {
     ) {
         let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let outputs = UnsafeMutableAudioBufferListPointer(output)
-        let frames = Self.frameCount(outputs)
+        // The tap's input decides how much audio there is (writing clamps to each output buffer); without output
+        // buffers the meters and the silence watchdog would otherwise see nothing.
+        let inputFrames = Self.frameCount(inputs)
+        let frames = inputFrames > 0 ? inputFrames : Self.frameCount(outputs)
         if !writesOutput {
             // Listen-only: contribute silence to the device, keep metering the input.
             for buffer in outputs where buffer.mData != nil {

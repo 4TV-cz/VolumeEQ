@@ -68,15 +68,14 @@ first.
   (`ProcessTap.swift:191`), so processing an app on a USB headset may switch on its microphone (orange dot). Enable
   only the tap stream with `kAudioDevicePropertyIOProcStreamUsage`, and locate it by stream index instead of
   `total - tapChannels`.
-- [ ] **S** If the HAL rejects a device-scoped output tap, the fallback is a *global muting* tap
-  (`ProcessTap.swift:147`) that also captures apps playing to other devices, and later `updateTarget` calls send
-  the rejected description again and restart the tap. Fail instead, or allow the fallback only for meter taps.
+- [x] **S** If the HAL rejected a device-scoped output tap, the fallback was a *global muting* tap. Now only
+  listen-only meter taps fall back, and their later updates keep asking for the global form.
 - [ ] **M** No detection of a dead device (`ProcessTap.swift:184`): a sub-device that dies without a device-list
   change leaves its app muted. Watch `kAudioDevicePropertyDeviceIsAlive` on the aggregate and the output device.
-- [ ] **S** The sample-rate listener is only on the aggregate and registered with `try?` (`ProcessTap.swift:213`).
-  Also listen on the output device and log failures.
-- [ ] **S** If the output buffers are missing, the frame count is 0 and the watchdog sees silence
-  (`StereoBufferBridge.swift:35`). Take the frame count from the tap input.
+- [x] **S** The sample-rate listener was only on the aggregate and registered with `try?`. Now also on the output
+  device, and failures are logged.
+- [x] **S** If the output buffers were missing, the frame count was 0 and the watchdog saw silence. The frame
+  count now comes from the tap input.
 
 ## Phase 2 — Data safety and app bugs
 

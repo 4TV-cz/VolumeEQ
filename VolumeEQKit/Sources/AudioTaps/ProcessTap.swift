@@ -51,6 +51,10 @@ public final class ProcessTap: @unchecked Sendable {
     private var aggregateID = AudioObject.unknown
     private var ioProcID: AudioDeviceIOProcID?
     private var sampleRateListener: AudioPropertyListener?
+    /// The output device's own rate: the aggregate doesn't always re-notify when its main sub-device changes.
+    private var deviceSampleRateListener: AudioPropertyListener?
+    /// The HAL rejected the device-scoped monitor tap, so a global one runs instead (see `createTap`).
+    private var usesGlobalFallback = false
 
     /// - Parameter outputDeviceUID: where processed audio plays (`.process`), or just the clock device (`.monitor`).
     public init(
@@ -86,6 +90,8 @@ public final class ProcessTap: @unchecked Sendable {
     public func stop() {
         sampleRateListener?.invalidate()
         sampleRateListener = nil
+        deviceSampleRateListener?.invalidate()
+        deviceSampleRateListener = nil
         if let ioProcID, aggregateID != AudioObject.unknown {
             AudioDeviceStop(aggregateID, ioProcID)
             AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
@@ -104,7 +110,11 @@ public final class ProcessTap: @unchecked Sendable {
 
     /// Changes which processes are tapped without rebuilding the device (for example when a browser
     /// spawns a new helper process). Throws if the HAL rejects the update; callers can then restart.
-    public func updateTarget(_ newTarget: Target) throws {
+    public func updateTarget(_ requested: Target) throws {
+        var newTarget = requested
+        if usesGlobalFallback, case .outputDevice(_, let excluded) = requested {
+            newTarget = .allProcesses(excluding: excluded) // don't ask again for what the HAL rejected
+        }
         guard newTarget != target else { return }
         guard tapID != AudioObject.unknown else {
             target = newTarget
@@ -144,10 +154,12 @@ public final class ProcessTap: @unchecked Sendable {
     private func createTap() throws {
         var id = AudioObject.unknown
         var status = AudioHardwareCreateProcessTap(makeDescription(for: target), &id)
-        if status != noErr, case .outputDevice(_, let excluded) = target {
-            // Fall back to a global tap if the HAL rejects a device-scoped one.
-            tapLog.error("Device tap \(self.name, privacy: .public) failed (\(status.fourCharCode, privacy: .public)); using a global tap")
+        if status != noErr, mode == .monitor, case .outputDevice(_, let excluded) = target {
+            // A listen-only meter may fall back to a global tap. A processing tap must not: it would mute apps
+            // playing to other devices and replay them here, so it fails instead.
+            tapLog.error("Device monitor \(self.name, privacy: .public) failed (\(status.fourCharCode, privacy: .public)); using a global tap")
             target = .allProcesses(excluding: excluded)
+            usesGlobalFallback = true
             status = AudioHardwareCreateProcessTap(makeDescription(for: target), &id)
         }
         try CoreAudioError.check(status, "Create tap \(name)")
@@ -209,11 +221,20 @@ public final class ProcessTap: @unchecked Sendable {
         ioProcID = procID
         try CoreAudioError.check(AudioDeviceStart(aggregateID, procID), "Start aggregate device for \(name)")
 
-        // Keep the EQ tuned when the output device switches sample rate (for example 44.1 → 48 kHz).
-        sampleRateListener = try? AudioPropertyListener(
-            objectID: aggregateID, address: AudioObject.address(kAudioDevicePropertyNominalSampleRate), queue: .main
-        ) { [weak self] in
-            self?.sampleRateChanged()
+        // Keep the EQ tuned when the output device switches sample rate (for example 44.1 → 48 kHz). Listen on the
+        // aggregate and on the output device itself: the aggregate doesn't always re-notify.
+        let rateAddress = AudioObject.address(kAudioDevicePropertyNominalSampleRate)
+        do {
+            sampleRateListener = try AudioPropertyListener(objectID: aggregateID, address: rateAddress, queue: .main) {
+                [weak self] in self?.sampleRateChanged()
+            }
+            if let device = AudioSystem.device(uid: outputDeviceUID) {
+                deviceSampleRateListener = try AudioPropertyListener(objectID: device.id, address: rateAddress, queue: .main) {
+                    [weak self] in self?.sampleRateChanged()
+                }
+            }
+        } catch {
+            tapLog.error("Tap \(self.name, privacy: .public): no sample-rate listener: \(String(describing: error), privacy: .public)")
         }
     }
 
