@@ -1,7 +1,7 @@
 # TODO — plan
 
-All planned work in one place: known bugs, refactoring, tests, tooling and new features. The README describes only
-what exists. This plan comes from a full source review (2026-12-08) plus the SoundSource 6 comparison.
+All planned work in one place: known bugs, refactoring, tests, tooling and new features. The README and docs/ describe
+only what exists. This plan comes from a full source review (2026-12-08) plus the SoundSource 6 comparison.
 
 Work through the phases in order. Each item has a size (**S** < 2 h, **M** ≤ 1 day, **L** more) and a `file:line`
 where it starts. **(verify)** means the problem follows from the code but hasn't been reproduced yet: confirm it

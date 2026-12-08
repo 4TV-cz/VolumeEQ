@@ -8,7 +8,7 @@
 #
 # Each version gets its own folder; building the same version again replaces only that folder.
 # The build number (CFBundleVersion) is the git commit count. Signing uses the shared identity from ../_cert
-# (see scripts/bundle-app.sh); for other Macs you need a Developer ID + notarization (README → Distribution).
+# (see scripts/bundle-app.sh); for other Macs you need a Developer ID + notarization (docs/distribution.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
