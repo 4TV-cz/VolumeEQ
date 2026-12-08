@@ -216,8 +216,11 @@ public final class ProcessTap: @unchecked Sendable {
         // the tap's stream.
         let inputScope = AudioObject.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
         let aggregateInputs = (try? AudioObject.getArray(aggregateID, inputScope, of: AudioStreamID.self))?.count ?? 0
-        let deviceInputs = AudioSystem.device(uid: outputDeviceUID)
-            .flatMap { try? AudioObject.getArray($0.id, inputScope, of: AudioStreamID.self) }?.count ?? 0
+        // Only the system object and this one device are asked: enumerating all devices here (other taps'
+        // aggregates included, some mid-restart) blocked the main thread in coreaudiod.
+        outputDeviceID = AudioSystem.deviceID(uid: outputDeviceUID) ?? AudioObject.unknown
+        let deviceInputs = outputDeviceID == AudioObject.unknown ? 0
+            : (try? AudioObject.getArray(outputDeviceID, inputScope, of: AudioStreamID.self))?.count ?? 0
         let firstTapStream = min(deviceInputs, max(0, aggregateInputs - 1))
         let bridge = StereoBufferBridge(firstInputBuffer: firstTapStream)
         tapLog.info("Tap \(self.name, privacy: .public): \(aggregateInputs) input streams, tap from #\(firstTapStream)")
@@ -250,9 +253,8 @@ public final class ProcessTap: @unchecked Sendable {
             sampleRateListener = try AudioPropertyListener(objectID: aggregateID, address: rateAddress, queue: .main) {
                 [weak self] in self?.sampleRateChanged()
             }
-            if let device = AudioSystem.device(uid: outputDeviceUID) {
-                outputDeviceID = device.id
-                deviceSampleRateListener = try AudioPropertyListener(objectID: device.id, address: rateAddress, queue: .main) {
+            if outputDeviceID != AudioObject.unknown {
+                deviceSampleRateListener = try AudioPropertyListener(objectID: outputDeviceID, address: rateAddress, queue: .main) {
                     [weak self] in self?.sampleRateChanged()
                 }
             }
