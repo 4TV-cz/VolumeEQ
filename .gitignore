@@ -5,6 +5,7 @@ Package.resolved
 
 # Build output
 build/
+release/
 *.dSYM/
 
 # Xcode (the project is generated from VolumeEQ/project.yml)
