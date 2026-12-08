@@ -60,8 +60,9 @@ first.
   manual value).
 - [x] **S** Auto preamp sampled the curve at 161 points and missed narrow peaks by up to 0.7 dB. It now also
   evaluates every band's centre frequency.
-- [ ] **M** The limiter is a per-channel tanh soft clip from −1 dBFS (`AudioProcessor.swift:225`): at 200 % every
-  peak distorts, and left and right differently. Add a stereo-linked peak limiter and keep tanh as the last stage.
+- [x] **M** The limiter was a per-channel tanh soft clip from −1 dBFS: at 200 % every peak distorted, and left
+  and right differently. Now a stereo-linked peak limiter (no latency: instant attack, 25 ms hold, 80 ms release)
+  keeps peaks at −1 dBFS with one gain; tanh stays behind it as a safety net. `LimiterTests` (fail on the old code).
 - [x] **S** One NaN/Inf in filter state kept the tap outputting NaN, and denormals lingered after silence. Filter
   memory is now sanitized at the end of every block (`BiquadState.sanitize`).
 - [x] **S** The IOProc received the output device's own input streams and found the tap's audio by channel
@@ -186,7 +187,7 @@ first.
 
 ## Phase 5 — Tests
 
-`make test` runs 64 tests in 3 targets (DSP 45, taps 15, devices 4); the app package has none.
+`make test` runs 69 tests in 3 targets (DSP 50, taps 15, devices 4); the app package has none.
 
 - [ ] **M** A `VolumeEQCore` library target in the app package (the executable's `-sectcreate` flags make it hard
   to test directly), with Swift Testing suites for `PanelRequest` parsing, `PanelPlacement` (each edge, panel

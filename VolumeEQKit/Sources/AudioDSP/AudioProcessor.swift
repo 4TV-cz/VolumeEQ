@@ -38,7 +38,11 @@ public struct ProcessorParameters: Equatable, Sendable {
 }
 
 /// Real-time-safe stereo processing chain:
-/// biquad cascade → smoothed gain (volume × balance × preamp) → soft limiter.
+/// biquad cascade → smoothed gain (volume × balance × preamp) → stereo-linked peak limiter → soft clip.
+///
+/// The limiter keeps peaks at −1 dBFS with one gain for both channels (so the stereo image doesn't shift) and no
+/// latency: instant attack, a short hold (a steady tone keeps a constant gain instead of being distorted), then a
+/// smooth release. The tanh soft clip after it is only a safety net.
 ///
 /// Parameter changes are glitch-free: gains (including the preamp) are smoothed, every band keeps a fixed filter
 /// slot (a band at 0 dB stays in the chain, so moving it doesn't change the layout), and a change of layout
@@ -55,6 +59,11 @@ public final class AudioProcessor: @unchecked Sendable {
     public static let gainSmoothingTime = 0.015
     /// Crossfade from the old to the new filter chain when the layout changes.
     public static let crossfadeTime = 0.010
+    /// Peak limiter: ceiling (−1 dBFS, the soft clip's threshold), hold after the last peak, release time constant.
+    public static let limiterCeiling = 0.891
+    /// Longer than the gap between a 20 Hz tone's peaks (25 ms), so bass keeps one gain from peak to peak.
+    public static let limiterHoldTime = 0.025
+    public static let limiterReleaseTime = 0.080
 
     private let lock: UnsafeMutablePointer<os_unfair_lock>
 
@@ -68,6 +77,8 @@ public final class AudioProcessor: @unchecked Sendable {
     private var pendingLayoutChanged = false
     private var stagedLayout: [[EqualizerBand.Slot]] = []
     private var pendingLimiter = true
+    private var pendingLimiterHold = 480
+    private var pendingLimiterRelease = 0.0
     private var pendingSmoothing = 0.0
     private var pendingResetState = false
     private var hasPending = false
@@ -88,6 +99,10 @@ public final class AudioProcessor: @unchecked Sendable {
     private var targetGains = (left: 1.0, right: 1.0)
     private var currentGains = (left: 1.0, right: 1.0)
     private var limiterEnabled = true
+    private var limiterHoldFrames = 480
+    private var limiterRelease = 1.0
+    private var limiterGain = 1.0
+    private var limiterHold = 0
     private var smoothing = 1.0
     private var isPrimed = false
 
@@ -204,6 +219,11 @@ public final class AudioProcessor: @unchecked Sendable {
         let fadeLength = Double(max(crossfadeFrames, 1))
         var fadeRemaining = self.fadeRemaining
         let limiter = limiterEnabled
+        let ceiling = Self.limiterCeiling
+        let holdFrames = limiterHoldFrames
+        let release = limiterRelease
+        var limitGain = limiter ? limiterGain : 1
+        var hold = limiterHold
         let k = smoothing
         let targetLeft = targetGains.left, targetRight = targetGains.right
         var gainLeft = currentGains.left, gainRight = currentGains.right
@@ -240,8 +260,20 @@ public final class AudioProcessor: @unchecked Sendable {
             l *= gainLeft
             r *= gainRight
             if limiter {
-                l = Self.softClip(l)
-                r = Self.softClip(r)
+                let peak = max(abs(l), abs(r))
+                let level = peak * limitGain
+                if level > ceiling {
+                    limitGain = ceiling / peak
+                    hold = holdFrames
+                } else if level > ceiling * 0.995 {
+                    hold = holdFrames // still at the ceiling: keep this gain
+                } else if hold > 0 {
+                    hold -= 1
+                } else if limitGain < 1 {
+                    limitGain = min(1, limitGain + (1 - limitGain) * release)
+                }
+                l = Self.softClip(l * limitGain)
+                r = Self.softClip(r * limitGain)
             }
             if analyzing {
                 analyzer.analyze(input: 0.5 * (Double(inLeft) + Double(inRight)), output: 0.5 * (l + r))
@@ -257,6 +289,8 @@ public final class AudioProcessor: @unchecked Sendable {
         if abs(targetLeft - gainLeft) < 1e-6 { gainLeft = targetLeft }
         if abs(targetRight - gainRight) < 1e-6 { gainRight = targetRight }
         currentGains = (gainLeft, gainRight)
+        limiterGain = limitGain > 0.99999 ? 1 : limitGain
+        limiterHold = hold
         self.fadeRemaining = fadeRemaining
         Self.sanitize(statesLeft, count: count)
         Self.sanitize(statesRight, count: count)
@@ -312,6 +346,8 @@ public final class AudioProcessor: @unchecked Sendable {
             // The filters are linear, so the preamp can join the smoothed output gain (no step when it changes).
             pendingGains = (channelGains.left * preamp, channelGains.right * preamp)
             pendingLimiter = parameters.limiterEnabled
+            pendingLimiterHold = Int(Self.limiterHoldTime * sampleRate)
+            pendingLimiterRelease = 1 - exp(-1 / (Self.limiterReleaseTime * sampleRate))
             pendingSmoothing = smoothing
             pendingCrossfadeFrames = Int(Self.crossfadeTime * sampleRate)
             pendingLayoutChanged = pendingLayoutChanged || layout != stagedLayout
@@ -349,6 +385,8 @@ public final class AudioProcessor: @unchecked Sendable {
         crossfadeFrames = pendingCrossfadeFrames
         targetGains = pendingGains
         limiterEnabled = pendingLimiter
+        limiterHoldFrames = pendingLimiterHold
+        limiterRelease = pendingLimiterRelease
         smoothing = pendingSmoothing
         if !isPrimed {
             currentGains = targetGains

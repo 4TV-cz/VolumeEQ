@@ -34,7 +34,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Area | State |
 | --- | --- |
 | Device layer (list, default device, volume, mute, balance, sample rate, change listeners) | ✅ verified against real hardware via `volumectl` |
-| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, soft limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 64 tests in 3 targets) |
+| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, stereo-linked peak limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 69 tests in 3 targets) |
 | Per-app process discovery and grouping (helpers, WebKit, background agents → owning app) | ✅ verified with `volumectl apps` |
 | **Output EQ per device** (device-scoped tap) | ✅ **verified end-to-end** with real audio (44.1 kHz interface, auto preamp, no clipping) |
 | Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; first end-to-end run pending ([TODO.md](TODO.md), phase 0) |
@@ -53,7 +53,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | SoundSource feature | VolumeEQ approach | Core API | Status |
 | --- | --- | --- | --- |
 | Per-app volume & mute | Process tap + gain in DSP chain | `AudioHardwareCreateProcessTap`, `CATapDescription` | 🟡 |
-| Boost above 100 % | Gain up to 4× (UI: 200 %) + soft limiter | `AudioProcessor` | 🟡 |
+| Boost above 100 % | Gain up to 4× (UI: 200 %) + stereo-linked peak limiter at −1 dBFS | `AudioProcessor` | 🟡 |
 | Per-app output routing | Aggregate device whose main sub-device is the chosen output | `AudioHardwareCreateAggregateDevice` | 🟡 |
 | Per-app 10-band EQ + preamp | Biquad cascade (RBJ cookbook) | `AudioDSP` | 🟡 |
 | System-wide EQ | **Output EQ per device**: device-scoped tap excluding own process and per-app-tapped apps | `CATapDescription(excludingProcesses:deviceUID:stream:)` + `isMixdown` | ✅ |
@@ -64,7 +64,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Level meters | Stereo L/R segmented meters (green < −20, yellow < −6, red ≤ 0 dBFS; 30 Hz, 20 dB/s release): `AudioProcessor.consumeMeters()` → `LevelMeters` → `StereoLevelMeter`; listen-only taps meter apps VolumeEQ doesn't process; live per-band meters in the EQ editor | — | ✅ |
 | Headphone EQ | Import AutoEq `ParametricEQ.txt` profiles (PK/LS/HS/LP/HP bands, up to 64 filters per chain) as a device or app EQ | `AutoEqImport` | ✅ |
 | EQ presets: custom | Save / apply / delete your own presets (any band layout) | `CustomPreset` | ✅ |
-| Clipping protection | Automatic preamp = −(largest boost of the curve); soft limiter as a last resort | `EqualizerSettings.effectivePreamp` | ✅ |
+| Clipping protection | Automatic preamp = −(largest boost of the curve); peak limiter as a last resort | `EqualizerSettings.effectivePreamp` | ✅ |
 | Volume keys for HDMI/DisplayPort ("super volume keys") | Software volume in the device tap + media-key `CGEventTap` + on-screen HUD | `VolumeKeyMonitor`, Accessibility | 🟡 |
 | Launch at login | `SMAppService.mainApp` | ServiceManagement | ✅ |
 
@@ -107,7 +107,7 @@ AirPlay…) are in [TODO.md](TODO.md), phase 8.
              │                ─ sub-tap: our tap (drift compensated)
              ▼
    IOProc on the HAL I/O thread (StereoBufferBridge)
-     tap input ─▶ preamp ─▶ app EQ ─▶ system EQ ─▶ volume/balance (smoothed) ─▶ soft limiter
+     tap input ─▶ preamp ─▶ app EQ ─▶ system EQ ─▶ volume/balance (smoothed) ─▶ peak limiter ─▶ soft clip
              │
              ▼
      output device
@@ -207,7 +207,7 @@ Two quirks of a **Command-Line-Tools-only** setup (no Xcode), both already handl
 
 ```bash
 # 1. Build and test the engine
-make test                                   # 64 tests (Swift Testing; DSP, devices, taps)
+make test                                   # 69 tests (Swift Testing; DSP, devices, taps)
 
 # 2. Poke at the engine from the terminal (read-only commands)
 swift run --package-path VolumeEQKit volumectl devices
