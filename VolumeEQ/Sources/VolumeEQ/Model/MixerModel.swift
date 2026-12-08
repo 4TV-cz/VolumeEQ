@@ -83,6 +83,8 @@ final class MixerModel {
     @ObservationIgnored private var processingRoutes: [String: TapCoordinator.Route] = [:]
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var systemListeners: [AudioPropertyListener] = []
+    /// The visible devices at the last reload (see `deviceListChanged`).
+    @ObservationIgnored private var knownDevices: [AudioDevice] = []
     @ObservationIgnored private var volumeListeners: [AudioPropertyListener] = []
     @ObservationIgnored private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
     @ObservationIgnored private var housekeepingTimer: Timer?
@@ -589,7 +591,7 @@ final class MixerModel {
     private func installSystemListeners() {
         let system = AudioObject.system
         systemListeners = [
-            listen(system, AudioObject.address(kAudioHardwarePropertyDevices)) { $0.reloadDevices() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyDevices)) { $0.deviceListChanged() },
             listen(system, AudioObject.address(kAudioHardwarePropertyDefaultOutputDevice)) { $0.reloadDevices() },
             listen(system, AudioObject.address(kAudioHardwarePropertyDefaultInputDevice)) { $0.reloadDevices() },
             listen(system, AudioObject.address(kAudioHardwarePropertyProcessObjectList)) { $0.scheduleProcessReload() },
@@ -612,8 +614,16 @@ final class MixerModel {
         reloadProcesses()
     }
 
-    func reloadDevices() {
+    /// Every tap adds and later removes a private aggregate device. Only a change in the visible devices needs a
+    /// reload (and a reconcile of all taps).
+    private func deviceListChanged() {
         let devices = AudioSystem.devices()
+        guard devices != knownDevices else { return }
+        reloadDevices(devices)
+    }
+
+    func reloadDevices(_ devices: [AudioDevice] = AudioSystem.devices()) {
+        knownDevices = devices
         outputDevices = devices.filter(\.hasOutput)
         inputDevices = devices.filter(\.hasInput)
         softwareVolumeDevices = Set(outputDevices.filter { !$0.canSetVolume(.output) }.map(\.uid))
