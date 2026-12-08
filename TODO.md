@@ -65,13 +65,14 @@ first.
   keeps peaks at −1 dBFS with one gain; tanh stays behind it as a safety net. `LimiterTests` (fail on the old code).
 - [x] **S** One NaN/Inf in filter state kept the tap outputting NaN, and denormals lingered after silence. Filter
   memory is now sanitized at the end of every block (`BiquadState.sanitize`).
-- [x] **S** The IOProc received the output device's own input streams and found the tap's audio by channel
-  arithmetic. It now finds the tap's stream by index and switches the device's inputs off for itself with
-  `kAudioDevicePropertyIOProcStreamUsage` (read back as `[0, 1]`).
+- [x] **S** The IOProc found the tap's audio by channel arithmetic; it now finds the tap's stream by index.
+  **Don't set `kAudioDevicePropertyIOProcStreamUsage` on the aggregate:** tried on 2026-12-08 to switch the device's
+  own inputs off, it didn't remove the orange dot, and with the Roland USB interface the set call blocked the main
+  thread and left coreaudiod unable to stop any tap until it was restarted. Removed.
 - [ ] **L** Processing an app on an output device that has an input (USB/Bluetooth headset) shows the orange
   microphone indicator. Measured 2026-12-08 with "Microsoft Teams Audio" (1 in / 1 out): on while a tap runs, off
   for plain playback to that device and for taps on the built-in speakers; turning the device's inputs off for the
-  IOProc doesn't help (the HAL still runs them). A fix needs an aggregate without the output device (tap only) plus
+  IOProc doesn't help (the HAL still runs them) and can hang coreaudiod (see above). A fix needs an aggregate without the output device (tap only) plus
   a second IOProc on the device fed through a ring buffer, with drift handling. Check a real headset first.
 - [x] **S** If the HAL rejected a device-scoped output tap, the fallback was a *global muting* tap. Now only
   listen-only meter taps fall back, and their later updates keep asking for the global form.
@@ -85,9 +86,8 @@ first.
 - [x] **S** If the output buffers were missing, the frame count was 0 and the watchdog saw silence. The frame
   count now comes from the tap input.
 - [x] **S** Two copies could run at once after the bundle-ID change: the single-instance lock was named after the
-  bundle ID. On 2026-12-08 the old `/Applications` copy and a new build both tapped Spotify; a tap start took 150 s
-  and then every client's IOProc stop/destroy call hung in coreaudiod (fixed only by restarting coreaudiod). The
-  lock now has a fixed name and also holds the legacy one.
+  bundle ID. The lock now has a fixed name and also holds the legacy one. (On 2026-12-08 coreaudiod hung while two
+  copies tapped Spotify; the cause turned out to be the stream-usage call above, which hung it again with one copy.)
 - [x] **S** `ProcessTap.startIO` looked up the output device by enumerating all devices (`AudioSystem.device(uid:)`),
   reading the stream layout of every aggregate, our own mid-restart ones included; that read blocked the main thread.
   It now asks the system object (`kAudioHardwarePropertyTranslateUIDToDevice`), and `AudioSystem.devices()` skips
