@@ -64,10 +64,14 @@ first.
   peak distorts, and left and right differently. Add a stereo-linked peak limiter and keep tanh as the last stage.
 - [x] **S** One NaN/Inf in filter state kept the tap outputting NaN, and denormals lingered after silence. Filter
   memory is now sanitized at the end of every block (`BiquadState.sanitize`).
-- [ ] **M** **(verify)** The aggregate includes the output device's own input streams and the IOProc runs them
-  (`ProcessTap.swift:191`), so processing an app on a USB headset may switch on its microphone (orange dot). Enable
-  only the tap stream with `kAudioDevicePropertyIOProcStreamUsage`, and locate it by stream index instead of
-  `total - tapChannels`.
+- [x] **S** The IOProc received the output device's own input streams and found the tap's audio by channel
+  arithmetic. It now finds the tap's stream by index and switches the device's inputs off for itself with
+  `kAudioDevicePropertyIOProcStreamUsage` (read back as `[0, 1]`).
+- [ ] **L** Processing an app on an output device that has an input (USB/Bluetooth headset) shows the orange
+  microphone indicator. Measured 2026-12-08 with "Microsoft Teams Audio" (1 in / 1 out): on while a tap runs, off
+  for plain playback to that device and for taps on the built-in speakers; turning the device's inputs off for the
+  IOProc doesn't help (the HAL still runs them). A fix needs an aggregate without the output device (tap only) plus
+  a second IOProc on the device fed through a ring buffer, with drift handling. Check a real headset first.
 - [x] **S** If the HAL rejected a device-scoped output tap, the fallback was a *global muting* tap. Now only
   listen-only meter taps fall back, and their later updates keep asking for the global form.
 - [ ] **M** No detection of a dead device (`ProcessTap.swift:184`): a sub-device that dies without a device-list

@@ -200,13 +200,15 @@ public final class ProcessTap: @unchecked Sendable {
         sampleRate = rate ?? 48_000
         processor.setSampleRate(sampleRate)
 
-        // Tap streams follow the output device's own input streams (if it has any) in the aggregate's input.
-        let tapFormat = try? AudioObject.get(
-            tapID, AudioObject.address(kAudioTapPropertyFormat), as: AudioStreamBasicDescription.self
-        )
-        let tapChannels = Int(tapFormat?.mChannelsPerFrame ?? 2)
-        let totalInputChannels = AudioDevice.channelCount(aggregateID, .input)
-        let bridge = StereoBufferBridge(inputChannelOffset: max(0, totalInputChannels - tapChannels))
+        // The aggregate's input lists the output device's own input streams (a headset's microphone, if any) before
+        // the tap's stream.
+        let inputScope = AudioObject.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput)
+        let aggregateInputs = (try? AudioObject.getArray(aggregateID, inputScope, of: AudioStreamID.self))?.count ?? 0
+        let deviceInputs = AudioSystem.device(uid: outputDeviceUID)
+            .flatMap { try? AudioObject.getArray($0.id, inputScope, of: AudioStreamID.self) }?.count ?? 0
+        let firstTapStream = min(deviceInputs, max(0, aggregateInputs - 1))
+        let bridge = StereoBufferBridge(firstInputBuffer: firstTapStream)
+        tapLog.info("Tap \(self.name, privacy: .public): \(aggregateInputs) input streams, tap from #\(firstTapStream)")
         let processor = self.processor
         let writesOutput = mode == .process
 
@@ -219,6 +221,14 @@ public final class ProcessTap: @unchecked Sendable {
             "Create IOProc for \(name)"
         )
         ioProcID = procID
+        if firstTapStream > 0, let procID {
+            // The IOProc doesn't need the device's own inputs. (This doesn't stop the HAL from running them: the orange
+            // microphone indicator still shows while the aggregate runs. See TODO.md.)
+            let status = Self.enableInputStreams(from: firstTapStream, on: aggregateID, for: procID)
+            if status != noErr {
+                tapLog.error("Tap \(self.name, privacy: .public): input stream usage not set (\(status.fourCharCode, privacy: .public))")
+            }
+        }
         try CoreAudioError.check(AudioDeviceStart(aggregateID, procID), "Start aggregate device for \(name)")
 
         // Keep the EQ tuned when the output device switches sample rate (for example 44.1 → 48 kHz). Listen on the
@@ -236,6 +246,33 @@ public final class ProcessTap: @unchecked Sendable {
         } catch {
             tapLog.error("Tap \(self.name, privacy: .public): no sample-rate listener: \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// Turns `procID`'s input streams on `device` off below index `first` and on from there.
+    private static func enableInputStreams(
+        from first: Int, on device: AudioObjectID, for procID: AudioDeviceIOProcID
+    ) -> OSStatus {
+        var address = AudioObject.address(kAudioDevicePropertyIOProcStreamUsage, scope: kAudioObjectPropertyScopeInput)
+        var size: UInt32 = 0
+        var status = AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size)
+        guard status == noErr else { return status }
+        let header = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn) ?? 16
+        let byteCount = max(Int(size), MemoryLayout<AudioHardwareIOProcStreamUsage>.size)
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: byteCount, alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment
+        )
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
+        let usage = raw.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
+        usage.pointee.mIOProc = unsafeBitCast(procID, to: UnsafeMutableRawPointer.self)
+        status = AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw)
+        guard status == noErr else { return status }
+        let streams = min(Int(usage.pointee.mNumberStreams), (Int(size) - header) / MemoryLayout<UInt32>.size)
+        let isOn = (raw + header).assumingMemoryBound(to: UInt32.self)
+        for index in 0..<max(0, streams) {
+            isOn[index] = index >= first ? 1 : 0
+        }
+        return AudioObjectSetPropertyData(device, &address, 0, nil, size, raw)
     }
 
     private func sampleRateChanged() {
