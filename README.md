@@ -87,8 +87,3 @@ being tested; the volume keys haven't been tried on an HDMI / DisplayPort displa
 ## License
 
 [MIT](LICENSE).
-
-## Inspiration
-
-Feature inspiration: [Rogue Amoeba SoundSource](https://rogueamoeba.com/soundsource/). VolumeEQ is an independent
-project; it doesn't reuse any SoundSource code, assets or branding. `VolumeEQ` is a working name.
