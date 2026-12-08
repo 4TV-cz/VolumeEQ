@@ -55,6 +55,15 @@ public final class ProcessTap: @unchecked Sendable {
     private var deviceSampleRateListener: AudioPropertyListener?
     /// The HAL rejected the device-scoped monitor tap, so a global one runs instead (see `createTap`).
     private var usesGlobalFallback = false
+    private var aliveListeners: [AudioPropertyListener] = []
+
+    /// Called on the main queue when the output device or the tap's aggregate stops being alive while the tap runs
+    /// (a device that dies without leaving the device list would otherwise keep its apps muted). The tap has
+    /// already stopped, so the apps are audible again.
+    public var onDeviceDied: (@MainActor @Sendable () -> Void)?
+
+    /// The output device's own object ID while the tap runs.
+    private var outputDeviceID = AudioObject.unknown
 
     /// - Parameter outputDeviceUID: where processed audio plays (`.process`), or just the clock device (`.monitor`).
     public init(
@@ -92,6 +101,9 @@ public final class ProcessTap: @unchecked Sendable {
         sampleRateListener = nil
         deviceSampleRateListener?.invalidate()
         deviceSampleRateListener = nil
+        aliveListeners.forEach { $0.invalidate() }
+        aliveListeners = []
+        outputDeviceID = AudioObject.unknown
         if let ioProcID, aggregateID != AudioObject.unknown {
             AudioDeviceStop(aggregateID, ioProcID)
             AudioDeviceDestroyIOProcID(aggregateID, ioProcID)
@@ -239,6 +251,7 @@ public final class ProcessTap: @unchecked Sendable {
                 [weak self] in self?.sampleRateChanged()
             }
             if let device = AudioSystem.device(uid: outputDeviceUID) {
+                outputDeviceID = device.id
                 deviceSampleRateListener = try AudioPropertyListener(objectID: device.id, address: rateAddress, queue: .main) {
                     [weak self] in self?.sampleRateChanged()
                 }
@@ -246,6 +259,28 @@ public final class ProcessTap: @unchecked Sendable {
         } catch {
             tapLog.error("Tap \(self.name, privacy: .public): no sample-rate listener: \(String(describing: error), privacy: .public)")
         }
+        for object in [aggregateID, outputDeviceID] where object != AudioObject.unknown {
+            if let listener = try? AudioPropertyListener(
+                objectID: object, address: AudioObject.address(kAudioDevicePropertyDeviceIsAlive), queue: .main,
+                handler: { [weak self] in self?.aliveChanged() }
+            ) {
+                aliveListeners.append(listener)
+            }
+        }
+    }
+
+    private func aliveChanged() {
+        guard isRunning else { return }
+        let address = AudioObject.address(kAudioDevicePropertyDeviceIsAlive)
+        let dead = [aggregateID, outputDeviceID].contains { object in
+            // An object that can no longer be read is gone too.
+            object != AudioObject.unknown && ((try? AudioObject.get(object, address, as: UInt32.self)) ?? 0) == 0
+        }
+        guard dead else { return }
+        tapLog.error("Tap \(self.name, privacy: .public): \(self.outputDeviceUID, privacy: .public) is no longer alive; stopping")
+        stop()
+        let onDeviceDied = onDeviceDied
+        MainActor.assumeIsolated { onDeviceDied?() }
     }
 
     /// Turns `procID`'s input streams on `device` off below index `first` and on from there.

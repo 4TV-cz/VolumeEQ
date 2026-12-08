@@ -53,8 +53,8 @@ first.
   output routes.
 - [x] **S** A failed tap start was retried on every `apply` (every slider tick). Now an identical route is retried
   after 5 s, doubling up to 60 s; a changed route (other device) is tried at once.
-- [ ] **S** Ignore device-list changes that only add or remove VolumeEQ's own aggregates (they trigger a full
-  reconcile today; harmless now that failures back off).
+- [x] **S** Device-list changes that only add or remove VolumeEQ's own aggregates triggered a full reload and
+  reconcile. Now only a change in the visible devices does (`MixerModel.deviceListChanged`).
 - [x] **S** Applying a built-in preset left auto preamp off after an AutoEq import or a manual preamp change, so
   "Bass Boost" ran into the soft clip. `apply(_:)` now turns automatic headroom on (the preset's preamp stays as the
   manual value).
@@ -75,8 +75,11 @@ first.
   a second IOProc on the device fed through a ring buffer, with drift handling. Check a real headset first.
 - [x] **S** If the HAL rejected a device-scoped output tap, the fallback was a *global muting* tap. Now only
   listen-only meter taps fall back, and their later updates keep asking for the global form.
-- [ ] **M** No detection of a dead device (`ProcessTap.swift:184`): a sub-device that dies without a device-list
-  change leaves its app muted. Watch `kAudioDevicePropertyDeviceIsAlive` on the aggregate and the output device.
+- [x] **M** No detection of a dead device: a sub-device that died without a device-list change left its app
+  muted. `ProcessTap` now watches `kAudioDevicePropertyDeviceIsAlive` on the aggregate and the output device, stops
+  itself (the app is audible again) and reports it; the coordinator shows the error and retries with backoff.
+  Covered by `TapCoordinatorTests` with a fake session; the HAL side needs a device that really dies (Phase 0
+  hot-plug test).
 - [x] **S** The sample-rate listener was only on the aggregate and registered with `try?`. Now also on the output
   device, and failures are logged.
 - [x] **S** If the output buffers were missing, the frame count was 0 and the watchdog saw silence. The frame
@@ -187,7 +190,7 @@ first.
 
 ## Phase 5 — Tests
 
-`make test` runs 69 tests in 3 targets (DSP 50, taps 15, devices 4); the app package has none.
+`make test` runs 71 tests in 3 targets (DSP 50, taps 17, devices 4); the app package has none.
 
 - [ ] **M** A `VolumeEQCore` library target in the app package (the executable's `-sectcreate` flags make it hard
   to test directly), with Swift Testing suites for `PanelRequest` parsing, `PanelPlacement` (each edge, panel

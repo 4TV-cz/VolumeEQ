@@ -23,6 +23,7 @@ import Testing
         let processor: AudioProcessor
         let recorder: Recorder
         var sampleRate: Double { 48_000 }
+        var onDeviceDied: (@MainActor @Sendable () -> Void)?
         private(set) var target: ProcessTap.Target
         private(set) var isRunning = false
 
@@ -45,6 +46,12 @@ import Testing
         func stop() {
             isRunning = false
             recorder.events.append("stop \(route.name) → \(route.outputDeviceUID)")
+        }
+
+        /// What `ProcessTap` does when its device stops being alive.
+        func die() {
+            stop()
+            onDeviceDied?()
         }
 
         func updateTarget(_ target: ProcessTap.Target) throws {
@@ -189,6 +196,38 @@ import Testing
         recorder.failingStarts = []
         try await Task.sleep(for: .milliseconds(200))
         #expect(recorder.events == ["fail app", "start app → speakers"])
+        #expect(coordinator.errors.isEmpty)
+    }
+
+    @Test func deadDeviceIsDroppedAndRetriedLater() async throws {
+        let coordinator = makeCoordinator()
+        coordinator.retryDelay = .milliseconds(50)
+        coordinator.apply(["app": appRoute()])
+        let tap = try #require(recorder.sessions.first)
+        recorder.failingStarts = ["app"] // the device is still gone at the first retry
+
+        tap.die()
+        #expect(coordinator.activeKeys.isEmpty)
+        #expect(coordinator.errors["app"] is TapCoordinator.DeviceDied)
+        coordinator.apply(["app": appRoute(volume: 0.4)]) // not retried on every apply
+        #expect(recorder.events == ["start app → speakers", "stop app → speakers"])
+
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(recorder.events.last == "fail app")
+        recorder.failingStarts = []
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(recorder.events.last == "start app → speakers")
+        #expect(coordinator.errors.isEmpty)
+    }
+
+    @Test func drainingTapWhoseDeviceDiesIsJustDropped() throws {
+        let coordinator = makeCoordinator()
+        coordinator.teardownDelay = .seconds(60)
+        coordinator.apply(["app": appRoute()])
+        let tap = try #require(recorder.sessions.first)
+        coordinator.apply([:])
+        tap.die()
+        #expect(coordinator.activeKeys.isEmpty)
         #expect(coordinator.errors.isEmpty)
     }
 }

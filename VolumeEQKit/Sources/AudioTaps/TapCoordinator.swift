@@ -11,6 +11,8 @@ let tapLog = Logger(subsystem: "VolumeEQKit", category: "taps")
 public protocol TapSession: AnyObject {
     var processor: AudioProcessor { get }
     var sampleRate: Double { get }
+    /// Set by the coordinator; the session calls it after it stopped because its device died.
+    var onDeviceDied: (@MainActor @Sendable () -> Void)? { get set }
     func start() throws
     func stop()
     func updateTarget(_ target: ProcessTap.Target) throws
@@ -26,7 +28,7 @@ extension ProcessTap: TapSession {}
 ///   (the new one starts before the old one stops, so the app is never heard unprocessed).
 /// - A removed route *drains*: it plays its `drainParameters` for `teardownDelay`, so dragging a slider back
 ///   through 100 % doesn't rebuild the tap. Meanwhile its processes stay excluded from output-device taps.
-/// - A route that failed to start is retried with a growing delay, not on every `apply`.
+/// - A route that failed to start, or whose device died, is retried with a growing delay, not on every `apply`.
 /// - Per-app routes are applied before output-device routes.
 @MainActor
 public final class TapCoordinator {
@@ -76,6 +78,11 @@ public final class TapCoordinator {
             self.tap = tap
             self.route = route
         }
+    }
+
+    public struct DeviceDied: Error, CustomStringConvertible {
+        public let deviceUID: String
+        public var description: String { "Output device \(deviceUID) stopped responding" }
     }
 
     private struct Failure {
@@ -186,6 +193,10 @@ public final class TapCoordinator {
             return // keep the error; retried later
         }
         let tap = makeSession(route)
+        tap.onDeviceDied = { [weak self, weak tap] in
+            guard let self, let tap else { return }
+            self.sessionDied(key, tap)
+        }
         do {
             let started = ContinuousClock.now
             try tap.start()
@@ -241,6 +252,19 @@ public final class TapCoordinator {
         apply(lastRoutes)
         session.tap.stop()
         tapLog.notice("Stopped tap \(key, privacy: .public)")
+    }
+
+    /// A running tap stopped because its device died: forget it and retry later, like a failed start.
+    private func sessionDied(_ key: String, _ tap: any TapSession) {
+        guard let session = sessions[key], session.tap === tap else { return }
+        sessions[key] = nil
+        session.removal?.cancel()
+        tapLog.error("Tap \(key, privacy: .public) lost its device \(session.route.outputDeviceUID, privacy: .public)")
+        if !session.isDraining {
+            errors[key] = DeviceDied(deviceUID: session.route.outputDeviceUID)
+            failures[key] = Failure(route: session.route, attempts: 1, retryAt: .now + retryDelay)
+        }
+        apply(lastRoutes)
     }
 
     private func scheduleRetryIfNeeded() {
