@@ -237,9 +237,8 @@ first.
   `SIGN_IDENTITY=- make app` with the Command Line Tools selected.
 - [ ] **S** `Makefile:7` adds the CLT Testing plugin path whatever toolchain is active; derive it from
   `xcrun -f swift`.
-- [ ] **S** `scripts/release.sh:23` aborts outside a git checkout (`pipefail`); `rm -rf release/` deletes earlier
-  releases; a dirty tree reuses the build number. Use per-version folders and refuse a dirty tree unless
-  `ALLOW_DIRTY=1`.
+- [x] **S** `scripts/release.sh` deleted earlier releases, reused the build number for a dirty tree and aborted
+  outside a git checkout. Now `release/<version>/`, a dirty tree is refused unless `ALLOW_DIRTY=1`.
 - [ ] **M** Notarization in `release.sh` (`NOTARY_PROFILE`): sign → zip → `notarytool --wait` → staple → DMG →
   sign, notarize, staple. Needs a Developer ID certificate.
 - [ ] **S** `scripts/install-app.sh:9` reads the Info.plist before checking the app exists; warn when the build is

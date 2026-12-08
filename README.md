@@ -218,7 +218,8 @@ swift run --package-path VolumeEQKit volumectl eq "Bass Boost"
 make run                                    # → build/VolumeEQ.app (signed with ../_cert identity)
 
 # 4. Release and install
-make release                                # tests + release/VolumeEQ-<version>.zip, .dmg, SHA256SUMS.txt
+make release                                # tests + release/<version>/VolumeEQ-<version>.zip, .dmg, SHA256SUMS.txt
+                                            # (needs a clean tree; ALLOW_DIRTY=1 to override)
 make install                                # → /Applications/VolumeEQ.app, quits the old copy and launches it
 # or both at once: scripts/release.sh --install   (VERSION=0.2.0 scripts/release.sh bumps the version)
 ```
