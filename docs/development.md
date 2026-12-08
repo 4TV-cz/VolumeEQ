@@ -66,6 +66,7 @@ run its tests.
 ```
 volume/
 ├── README.md
+├── LICENSE                       MIT
 ├── TODO.md                       the plan: known bugs, refactoring, tests, tooling, features
 ├── docs/                         documentation (index: docs/index.md)
 │   └── screenshots/              the screenshots (listed in docs/screenshots.md)

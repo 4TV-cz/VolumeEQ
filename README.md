@@ -43,16 +43,24 @@ no added latency. Details: [Architecture](docs/architecture.md).
 
 ## Install
 
-There are no downloadable builds yet. Build it with the Command Line Tools (`xcode-select --install`); Xcode itself
-isn't needed:
+1. Download `VolumeEQ-<version>.dmg` from [Releases](https://github.com/4TV-cz/VolumeEQ/releases), open it and drag
+   VolumeEQ to Applications. The download runs on Apple Silicon Macs; on an Intel Mac, build it yourself (below).
+2. VolumeEQ isn't notarized by Apple yet, so the first time you open it macOS says it can't check it for malicious
+   software. Click **Done**, open **System Settings → Privacy & Security**, and click **Open Anyway** next to
+   VolumeEQ. (Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/VolumeEQ.app`.)
+3. Click the speaker icon in the menu bar. macOS asks for System Audio Recording permission the first time
+   VolumeEQ processes an app.
+
+### Build it yourself
+
+Only the Command Line Tools are needed (`xcode-select --install`), not Xcode:
 
 ```bash
 make release    # runs the tests, then builds release/<version>/VolumeEQ-<version>.zip and .dmg
 make install    # copies VolumeEQ to /Applications and starts it
 ```
 
-Then click the speaker icon in the menu bar. Signing, Xcode and the other build commands:
-[Development](docs/development.md).
+Signing, Xcode and the other build commands: [Development](docs/development.md).
 
 ## Status
 
@@ -75,6 +83,10 @@ being tested; the volume keys haven't been tried on an HDMI / DisplayPort displa
 | [References](docs/references.md) | Apple documentation, sample code, related projects |
 | [Screenshots](docs/screenshots.md) | All screenshots, and how to take them again |
 | [TODO.md](TODO.md) | The plan: known bugs, refactoring, tests, tooling, features |
+
+## License
+
+[MIT](LICENSE).
 
 ## Inspiration
 
