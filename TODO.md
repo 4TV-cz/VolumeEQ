@@ -72,7 +72,9 @@ first.
 - [ ] **L** Processing an app on an output device that has an input (USB/Bluetooth headset) shows the orange
   microphone indicator. Measured 2026-12-08 with "Microsoft Teams Audio" (1 in / 1 out): on while a tap runs, off
   for plain playback to that device and for taps on the built-in speakers; turning the device's inputs off for the
-  IOProc doesn't help (the HAL still runs them) and can hang coreaudiod (see above). A fix needs an aggregate without the output device (tap only) plus
+  IOProc doesn't help (the HAL still runs them) and can hang coreaudiod (see above). The HAL also asks TCC for
+  *Microphone* access for such an aggregate; tccd refuses it without a prompt because `Info.plist` has no
+  `NSMicrophoneUsageDescription` (seen in the tccd log with the Roland interface, auth reason 8). A fix needs an aggregate without the output device (tap only) plus
   a second IOProc on the device fed through a ring buffer, with drift handling. Check a real headset first.
 - [x] **S** If the HAL rejected a device-scoped output tap, the fallback was a *global muting* tap. Now only
   listen-only meter taps fall back, and their later updates keep asking for the global form.
