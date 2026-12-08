@@ -41,14 +41,16 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
     public static let graphicQ = 1.41
     public static let gainRange: ClosedRange<Double> = -12...12
     public static let preampRange: ClosedRange<Double> = -24...12
-    /// Frequencies at which the curve is analysed for automatic headroom.
+    /// Frequencies at which the curve is analysed for its largest boost.
     static let analysisFrequencies: [Double] = (0...160).map { 20 * pow(1_000, Double($0) / 160) }
 
     public var isEnabled: Bool
     /// Manual preamp in dB, used when `isAutoPreampEnabled` is false.
     public var preamp: Double
-    /// When on, the preamp is set automatically to cancel the curve's largest boost, so the EQ never pushes
-    /// audio into the limiter.
+    /// Automatic headroom (the default): the preamp stays at 0 dB, so only the frequencies the bands change get
+    /// louder or quieter and everything else plays exactly as with the equalizer off. A boost that would clip is
+    /// caught by the processor's peak limiter, which lowers the level only while it would clip. When off, the
+    /// manual `preamp` is applied.
     public var isAutoPreampEnabled: Bool
     public var bands: [EqualizerBand]
     /// Name of the preset the settings came from; nil once the user edits a band.
@@ -109,9 +111,9 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
         return max(0, Decibels.fromLinear(peak))
     }
 
-    /// The preamp actually applied, in dB.
+    /// The preamp actually applied, in dB: 0 with automatic headroom, else the manual one.
     public var effectivePreamp: Double {
-        isAutoPreampEnabled ? -maxBandBoost() : preamp
+        isAutoPreampEnabled ? 0 : preamp
     }
 
     public var preampLinear: Double { Decibels.toLinear(effectivePreamp) }
@@ -140,8 +142,8 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
         responseDB(at: [frequency], sampleRate: sampleRate)[0]
     }
 
-    /// Switches to a built-in preset. Automatic headroom is turned (back) on, so the preset can't clip even if the
-    /// preamp was set by hand or by an AutoEq import before; the preset's own `preamp` stays as the manual value.
+    /// Switches to a built-in preset: only its bands change the sound (automatic headroom back on, no preamp left
+    /// over from a manual setting or an AutoEq import).
     public mutating func apply(_ preset: EqualizerPreset) {
         bands = Self.graphicBands(gains: preset.gains)
         preamp = preset.preamp

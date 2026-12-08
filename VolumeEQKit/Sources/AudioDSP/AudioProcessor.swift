@@ -42,7 +42,9 @@ public struct ProcessorParameters: Equatable, Sendable {
 ///
 /// The limiter keeps peaks at −1 dBFS with one gain for both channels (so the stereo image doesn't shift) and no
 /// latency: instant attack, a short hold (a steady tone keeps a constant gain instead of being distorted), then a
-/// smooth release. The tanh soft clip after it is only a safety net.
+/// slow release. It is also the equalizer's headroom: boosts are not offset by a fixed preamp, so the level is
+/// only lowered while a boost would really clip, and the slow release turns that into a gentle dip rather than
+/// pumping on every beat. The tanh soft clip after it is only a safety net.
 ///
 /// Parameter changes are glitch-free: gains (including the preamp) are smoothed, every band keeps a fixed filter
 /// slot (a band at 0 dB stays in the chain, so moving it doesn't change the layout), and a change of layout
@@ -63,7 +65,7 @@ public final class AudioProcessor: @unchecked Sendable {
     public static let limiterCeiling = 0.891
     /// Longer than the gap between a 20 Hz tone's peaks (25 ms), so bass keeps one gain from peak to peak.
     public static let limiterHoldTime = 0.025
-    public static let limiterReleaseTime = 0.080
+    public static let limiterReleaseTime = 0.5
 
     private let lock: UnsafeMutablePointer<os_unfair_lock>
 

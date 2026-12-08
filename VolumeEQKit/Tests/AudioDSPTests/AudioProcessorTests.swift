@@ -80,13 +80,13 @@ import Testing
         let ratio = rms(left[24_000...]) / rms(input[24_000...])
         #expect(abs(Decibels.fromLinear(ratio) - 6) < 0.2)
 
-        // With automatic headroom the same band is offset by the preamp: unity at the peak.
+        // Automatic headroom doesn't offset it: the band still adds its full 6 dB.
         eq.isAutoPreampEnabled = true
         processor.update(ProcessorParameters(equalizers: [eq]))
         var autoLeft = input, autoRight = input
         run(processor, left: &autoLeft, right: &autoRight)
         let autoRatio = rms(autoLeft[24_000...]) / rms(input[24_000...])
-        #expect(abs(Decibels.fromLinear(autoRatio)) < 0.2)
+        #expect(abs(Decibels.fromLinear(autoRatio) - 6) < 0.2)
     }
 
     @Test func inactiveEqualizersAddNoFilters() {
@@ -127,14 +127,52 @@ import Testing
         #expect(processor.consumeMeters().input == 0)
     }
 
-    @Test func autoPreampKeepsBassBoostOutOfTheLimiter() throws {
+    // MARK: Automatic headroom: only the changed frequencies change
+
+    func bassBoost() throws -> EqualizerSettings {
         var eq = EqualizerSettings(isEnabled: true)
         eq.apply(try #require(EqualizerPreset.named("Bass Boost")))
+        return eq
+    }
+
+    /// Output level ÷ input level of a steady tone, in dB (second half, after settling).
+    func gainDB(_ eq: EqualizerSettings, frequency: Double, amplitude: Float) -> Double {
         let processor = AudioProcessor(sampleRate: sampleRate, parameters: ProcessorParameters(equalizers: [eq]))
+        let input = sine(frequency, amplitude: amplitude, count: 96_000)
+        var left = input, right = input
+        run(processor, left: &left, right: &right)
+        return Decibels.fromLinear(rms(left[48_000...]) / rms(input[48_000...]))
+    }
+
+    @Test(arguments: [2_000.0, 4_000.0, 12_000.0])
+    func bassBoostLeavesMidsAndHighsAlone(frequency: Double) throws {
+        // The old automatic preamp turned everything down by the largest boost (−7.1 dB for Bass Boost).
+        #expect(abs(gainDB(try bassBoost(), frequency: frequency, amplitude: 0.25)) < 0.15)
+    }
+
+    @Test func quietBassGetsTheFullBoost() throws {
+        // +6 dB at 32 Hz plus the neighbouring bands: about +7 dB at 40 Hz, nowhere near clipping at this level.
+        let eq = try bassBoost()
+        let expected = eq.bands.reduce(1.0) { $0 * $1.coefficients(sampleRate: sampleRate).magnitude(at: 40, sampleRate: sampleRate) }
+        #expect(abs(gainDB(eq, frequency: 40, amplitude: 0.1) - Decibels.fromLinear(expected)) < 0.15)
+        #expect(gainDB(eq, frequency: 40, amplitude: 0.1) > 6)
+    }
+
+    @Test func cutsWorkTheSameWay() throws {
+        var eq = EqualizerSettings(isEnabled: true)
+        eq.apply(try #require(EqualizerPreset.named("Treble Reducer")))
+        #expect(abs(gainDB(eq, frequency: 100, amplitude: 0.25)) < 0.15) // lows untouched
+        #expect(gainDB(eq, frequency: 16_000, amplitude: 0.25) < -5) // highs cut
+    }
+
+    @Test func loudBassIsLimitedNotClipped() throws {
+        // A full-scale 40 Hz tone boosted ~7 dB would peak far above 0 dBFS: the limiter holds it at −1 dBFS.
+        let processor = AudioProcessor(sampleRate: sampleRate, parameters: ProcessorParameters(equalizers: [try bassBoost()]))
         var left = sine(40, amplitude: 0.85, count: 96_000), right = left
         run(processor, left: &left, right: &right)
-        let peak = left[48_000...].map(abs).max() ?? 0
-        #expect(peak < 0.891) // below the soft-clip threshold
+        let peak = left[48_000...].map { abs($0) }.max() ?? 0
+        #expect(peak <= 0.891 + 1e-4)
+        #expect(peak > 0.88) // and it is loud, not turned down further than needed
     }
 
     @Test func softClipIsTransparentBelowThreshold() {

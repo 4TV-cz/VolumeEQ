@@ -60,9 +60,9 @@ import Testing
     }
 
     @Test func switchingTheEqualizerOnCrossfades() {
-        // With automatic headroom (the default) switching on a +9 dB bass band also applies about −9 dB of preamp:
-        // the old code did that in one step.
-        var eq = EqualizerSettings(isEnabled: true)
+        // Switching on an equalizer with a −9 dB manual preamp and a +9 dB bass band: on a 1 kHz tone only the
+        // preamp is heard, and the old code applied it in one step.
+        var eq = EqualizerSettings(isEnabled: true, preamp: -9, isAutoPreampEnabled: false)
         eq.setGain(9, forBand: 0)
         let processor = AudioProcessor(sampleRate: sampleRate)
         let result = render(processor, frequency: 1_000) {
@@ -123,7 +123,8 @@ import Testing
         var eq = EqualizerSettings(isEnabled: true, preamp: -2, isAutoPreampEnabled: false)
         eq.apply(try #require(EqualizerPreset.named("Bass Boost")))
         #expect(eq.isAutoPreampEnabled)
-        #expect(abs(eq.effectivePreamp + eq.maxBandBoost()) < 1e-9)
+        #expect(eq.effectivePreamp == 0)
+        #expect(eq.preamp == 0) // no manual value left over either
     }
 
     @Test func headroomFindsNarrowPeaks() {

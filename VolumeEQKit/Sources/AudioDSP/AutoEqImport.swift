@@ -74,7 +74,9 @@ public enum AutoEqImport {
         return EqualizerSettings(
             isEnabled: true,
             preamp: preamp,
-            isAutoPreampEnabled: false, // AutoEq computes its own preamp
+            // Like every other curve, an import changes only its bands; the file's preamp is kept as the manual
+            // value (switch automatic headroom off to use it).
+            isAutoPreampEnabled: true,
             bands: bands,
             presetName: name
         )

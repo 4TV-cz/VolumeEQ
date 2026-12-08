@@ -19,9 +19,12 @@ struct EqualizerView: View {
             HStack(spacing: 12) {
                 Toggle("Enabled", isOn: binding({ $0.isEnabled }, { $0.isEnabled = $1 }))
                     .toggleStyle(.switch)
-                Toggle("Auto preamp", isOn: binding({ $0.isAutoPreampEnabled }, { $0.isAutoPreampEnabled = $1 }))
+                Toggle("Auto headroom", isOn: binding({ $0.isAutoPreampEnabled }, { $0.isAutoPreampEnabled = $1 }))
                     .toggleStyle(.checkbox)
-                    .help("Lowers the preamp by the curve's largest boost so the EQ never clips.")
+                    .help("""
+                        Keeps the preamp at 0 dB: only the frequencies you change get louder or quieter. If a boost \
+                        would clip, the level is lowered just for those moments.
+                        """)
                 Spacer()
                 EqualizerPresetMenu(target: target)
             }

@@ -73,11 +73,14 @@ import Testing
 
     @Test func gainRecoversAfterALoudPassage() {
         let processor = AudioProcessor(sampleRate: sampleRate, parameters: ProcessorParameters(volume: 2))
-        let input = sine(1_000, amplitude: 0.8, count: 12_000) + sine(1_000, amplitude: 0.1, count: 36_000)
+        let input = sine(1_000, amplitude: 0.8, count: 12_000) + sine(1_000, amplitude: 0.1, count: 144_000)
         var left = input, right = input
         run(processor, left: &left, right: &right)
-        // Hold 25 ms + release 80 ms: well recovered half a second later.
-        let late = gains(left, input, 36_000..<48_000)
+        // Hold 25 ms + release 0.5 s: still turned down shortly after (a dip, not pumping)...
+        let soon = gains(left, input, 14_400..<16_800)
+        #expect(soon.allSatisfy { $0 < 1.8 })
+        // ...and fully recovered a few seconds later.
+        let late = gains(left, input, 144_000..<156_000)
         #expect(late.allSatisfy { abs($0 - 2) < 0.01 })
     }
 
