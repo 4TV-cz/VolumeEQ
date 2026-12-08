@@ -33,12 +33,16 @@ first.
 
 ## Phase 1 — Audible bugs
 
-- [ ] **M** Clicks when an EQ band crosses 0 dB, the EQ is toggled or a preset is applied: all filter state is
-  cleared whenever the number of active filters changes (`AudioProcessor.swift:275`; neutral bands are dropped in
-  `Equalizer.swift:110`). Give each band a fixed slot with passthrough coefficients, reset state only on a
-  sample-rate change, and crossfade 10–20 ms on enable/disable.
-- [ ] **S** The preamp changes in one step (auto preamp moves on every band drag) while volume is smoothed
-  (`AudioProcessor.swift:194`, `:280`). Multiply the preamp into the smoothed gain.
+- [x] **M** Clicks when an EQ band crosses 0 dB, the EQ is toggled or a preset is applied: all filter state was
+  cleared whenever the number of active filters changed. Now every band keeps a fixed filter slot
+  (`EqualizerSettings.processingCoefficients`), state is reset only on a sample-rate change, and a layout change
+  (EQ on/off, different bands) crossfades over 10 ms (`AudioProcessor.crossfadeTime`). Tests:
+  `GlitchFreeUpdateTests` (fail on the old code).
+- [x] **S** The preamp changed in one step (auto preamp moves on every band drag). It is now part of the smoothed
+  output gain.
+- [ ] **S** A band's own coefficient change is still applied in one step: moving a band by 6 dB at once gives a
+  step about 2.7× a normal sample step (measured on a 200 Hz tone, 1 kHz band). Interpolate the coefficients
+  over a block, or crossfade like a layout change, if it's audible while dragging.
 - [ ] **M** Removing a per-app route plays the app with *neutral* parameters for 3 s (`TapCoordinator.swift:147`):
   the output device's EQ and software volume are dropped, so on an HDMI output the app jumps to 100 %. The output
   tap also stops excluding the app at once, so it may be heard twice **(verify)**. Let the caller pass drain
@@ -50,15 +54,15 @@ first.
   `:116`). Destroying the half-built aggregate changes the device list, which triggers another reconcile, so it can
   loop **(verify)**. Remember failures and back off until the route changes. Ignore device-list changes that only
   touch VolumeEQ's own aggregates.
-- [ ] **S** Applying a built-in preset leaves auto preamp off after an AutoEq import or a manual preamp change
-  (`Equalizer.swift:126`), so "Bass Boost" runs into the soft clip. Turn auto preamp on in `apply(_:)` and drop the
-  presets' fixed `preamp`.
-- [ ] **S** Auto preamp samples the curve at 161 points and misses narrow peaks by up to 0.7 dB
-  (`Equalizer.swift:92`). Also evaluate at each band's centre frequency.
+- [x] **S** Applying a built-in preset left auto preamp off after an AutoEq import or a manual preamp change, so
+  "Bass Boost" ran into the soft clip. `apply(_:)` now turns automatic headroom on (the preset's preamp stays as the
+  manual value).
+- [x] **S** Auto preamp sampled the curve at 161 points and missed narrow peaks by up to 0.7 dB. It now also
+  evaluates every band's centre frequency.
 - [ ] **M** The limiter is a per-channel tanh soft clip from −1 dBFS (`AudioProcessor.swift:225`): at 200 % every
   peak distorts, and left and right differently. Add a stereo-linked peak limiter and keep tanh as the last stage.
-- [ ] **S** One NaN/Inf in filter state keeps the tap outputting NaN, and denormals linger after silence
-  (`Biquad.swift:124`, `AudioProcessor.swift:196`). Reset non-finite state and flush tiny values at block end.
+- [x] **S** One NaN/Inf in filter state kept the tap outputting NaN, and denormals lingered after silence. Filter
+  memory is now sanitized at the end of every block (`BiquadState.sanitize`).
 - [ ] **M** **(verify)** The aggregate includes the output device's own input streams and the IOProc runs them
   (`ProcessTap.swift:191`), so processing an app on a USB headset may switch on its microphone (orange dot). Enable
   only the tap stream with `kAudioDevicePropertyIOProcStreamUsage`, and locate it by stream index instead of

@@ -17,6 +17,15 @@ public struct EqualizerBand: Codable, Hashable, Sendable {
     /// A gain-type band at (almost) 0 dB does nothing and can be skipped.
     public var isNeutral: Bool { type.usesGain && abs(gain) < 0.05 }
 
+    /// What the band's filter slot stands for apart from its gain and Q: changing it swaps the filter, so the audio
+    /// chain crossfades instead of carrying the filter memory over.
+    public struct Slot: Hashable, Sendable {
+        public var type: FilterType
+        public var frequency: Double
+    }
+
+    public var slot: Slot { Slot(type: type, frequency: frequency) }
+
     public func coefficients(sampleRate: Double) -> BiquadCoefficients {
         BiquadCoefficients(type: type, frequency: frequency, q: q, gain: gain, sampleRate: sampleRate)
     }
@@ -92,7 +101,9 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
     public func maxBandBoost(sampleRate: Double = 48_000) -> Double {
         let coefficients = activeCoefficients(sampleRate: sampleRate)
         guard !coefficients.isEmpty else { return 0 }
-        let peak = Self.analysisFrequencies.map { frequency in
+        // The fixed grid can miss a narrow peak, so also look at every band's own centre.
+        let centres = bands.filter { !$0.isNeutral }.map { min(max($0.frequency, 20), 20_000) }
+        let peak = (Self.analysisFrequencies + centres).map { frequency in
             coefficients.reduce(1.0) { $0 * $1.magnitude(at: frequency, sampleRate: sampleRate) }
         }.max() ?? 1
         return max(0, Decibels.fromLinear(peak))
@@ -110,6 +121,12 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
         bands.filter { !$0.isNeutral }.map { $0.coefficients(sampleRate: sampleRate) }
     }
 
+    /// Coefficients for the audio chain: one per band, neutral ones included, so every band keeps its filter slot
+    /// (and its filter memory) while its gain moves through 0 dB.
+    public func processingCoefficients(sampleRate: Double) -> [BiquadCoefficients] {
+        bands.map { $0.coefficients(sampleRate: sampleRate) }
+    }
+
     /// Combined response (preamp + bands) in dB at each frequency. Computes coefficients once.
     public func responseDB(at frequencies: [Double], sampleRate: Double = 48_000) -> [Double] {
         let coefficients = activeCoefficients(sampleRate: sampleRate)
@@ -123,9 +140,12 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
         responseDB(at: [frequency], sampleRate: sampleRate)[0]
     }
 
+    /// Switches to a built-in preset. Automatic headroom is turned (back) on, so the preset can't clip even if the
+    /// preamp was set by hand or by an AutoEq import before; the preset's own `preamp` stays as the manual value.
     public mutating func apply(_ preset: EqualizerPreset) {
         bands = Self.graphicBands(gains: preset.gains)
         preamp = preset.preamp
+        isAutoPreampEnabled = true
         presetName = preset.name
     }
 

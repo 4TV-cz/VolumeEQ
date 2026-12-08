@@ -38,7 +38,11 @@ public struct ProcessorParameters: Equatable, Sendable {
 }
 
 /// Real-time-safe stereo processing chain:
-/// preamp → biquad cascade → smoothed gain/balance → soft limiter.
+/// biquad cascade → smoothed gain (volume × balance × preamp) → soft limiter.
+///
+/// Parameter changes are glitch-free: gains (including the preamp) are smoothed, every band keeps a fixed filter
+/// slot (a band at 0 dB stays in the chain, so moving it doesn't change the layout), and a change of layout
+/// (an equalizer switched on or off, a different band list) crossfades from the old chain to the new one.
 ///
 /// Threading model:
 /// - `update(_:)` and `setSampleRate(_:)` run on a control thread (typically main). They compute coefficients
@@ -49,6 +53,8 @@ public final class AudioProcessor: @unchecked Sendable {
     public static let maxFilters = 64
     /// Time constant for volume changes; avoids zipper noise when sliders move.
     public static let gainSmoothingTime = 0.015
+    /// Crossfade from the old to the new filter chain when the layout changes.
+    public static let crossfadeTime = 0.010
 
     private let lock: UnsafeMutablePointer<os_unfair_lock>
 
@@ -57,8 +63,10 @@ public final class AudioProcessor: @unchecked Sendable {
     private var controlSampleRate: Double
     private let pendingFilters: UnsafeMutablePointer<BiquadCoefficients>
     private var pendingFilterCount = 0
-    private var pendingPreamp = 1.0
     private var pendingGains = (left: 1.0, right: 1.0)
+    private var pendingCrossfadeFrames = 480
+    private var pendingLayoutChanged = false
+    private var stagedLayout: [[EqualizerBand.Slot]] = []
     private var pendingLimiter = true
     private var pendingSmoothing = 0.0
     private var pendingResetState = false
@@ -70,7 +78,13 @@ public final class AudioProcessor: @unchecked Sendable {
     private var filterCount = 0
     private let statesLeft: UnsafeMutablePointer<BiquadState>
     private let statesRight: UnsafeMutablePointer<BiquadState>
-    private var preamp = 1.0
+    // The previous chain while crossfading into a new layout.
+    private let fadeFilters: UnsafeMutablePointer<BiquadCoefficients>
+    private let fadeStatesLeft: UnsafeMutablePointer<BiquadState>
+    private let fadeStatesRight: UnsafeMutablePointer<BiquadState>
+    private var fadeCount = 0
+    private var fadeRemaining = 0
+    private var crossfadeFrames = 480
     private var targetGains = (left: 1.0, right: 1.0)
     private var currentGains = (left: 1.0, right: 1.0)
     private var limiterEnabled = true
@@ -91,6 +105,12 @@ public final class AudioProcessor: @unchecked Sendable {
         statesLeft.initialize(repeating: BiquadState(), count: Self.maxFilters)
         statesRight = .allocate(capacity: Self.maxFilters)
         statesRight.initialize(repeating: BiquadState(), count: Self.maxFilters)
+        fadeFilters = .allocate(capacity: Self.maxFilters)
+        fadeFilters.initialize(repeating: .passthrough, count: Self.maxFilters)
+        fadeStatesLeft = .allocate(capacity: Self.maxFilters)
+        fadeStatesLeft.initialize(repeating: BiquadState(), count: Self.maxFilters)
+        fadeStatesRight = .allocate(capacity: Self.maxFilters)
+        fadeStatesRight.initialize(repeating: BiquadState(), count: Self.maxFilters)
         self.parameters = parameters
         controlSampleRate = sampleRate
         analyzer = BandAnalyzer(sampleRate: sampleRate)
@@ -104,6 +124,9 @@ public final class AudioProcessor: @unchecked Sendable {
         filters.deallocate()
         statesLeft.deallocate()
         statesRight.deallocate()
+        fadeFilters.deallocate()
+        fadeStatesLeft.deallocate()
+        fadeStatesRight.deallocate()
     }
 
     public var sampleRate: Double { withLock { controlSampleRate } }
@@ -177,7 +200,9 @@ public final class AudioProcessor: @unchecked Sendable {
         pullPendingParameters()
 
         let count = filterCount
-        let preamp = self.preamp
+        let oldCount = fadeCount
+        let fadeLength = Double(max(crossfadeFrames, 1))
+        var fadeRemaining = self.fadeRemaining
         let limiter = limiterEnabled
         let k = smoothing
         let targetLeft = targetGains.left, targetRight = targetGains.right
@@ -191,12 +216,26 @@ public final class AudioProcessor: @unchecked Sendable {
 
             let inLeft = left[frame], inRight = right[frame]
             peakInput = max(peakInput, abs(inLeft), abs(inRight))
-            var l = Double(inLeft) * preamp
-            var r = Double(inRight) * preamp
+            var l = Double(inLeft)
+            var r = Double(inRight)
             for index in 0..<count {
                 let c = filters[index]
                 l = statesLeft[index].process(l, c)
                 r = statesRight[index].process(r, c)
+            }
+            if fadeRemaining > 0 {
+                // Still fading out the previous chain: mix it in with a linearly falling weight.
+                var oldL = Double(inLeft)
+                var oldR = Double(inRight)
+                for index in 0..<oldCount {
+                    let c = fadeFilters[index]
+                    oldL = fadeStatesLeft[index].process(oldL, c)
+                    oldR = fadeStatesRight[index].process(oldR, c)
+                }
+                let weight = Double(fadeRemaining) / fadeLength
+                l += (oldL - l) * weight
+                r += (oldR - r) * weight
+                fadeRemaining -= 1
             }
             l *= gainLeft
             r *= gainRight
@@ -218,6 +257,9 @@ public final class AudioProcessor: @unchecked Sendable {
         if abs(targetLeft - gainLeft) < 1e-6 { gainLeft = targetLeft }
         if abs(targetRight - gainRight) < 1e-6 { gainRight = targetRight }
         currentGains = (gainLeft, gainRight)
+        self.fadeRemaining = fadeRemaining
+        Self.sanitize(statesLeft, count: count)
+        Self.sanitize(statesRight, count: count)
         if analyzing { analyzer.endBlock() }
         publishMeters(Meters(input: peakInput, outputLeft: peakLeft, outputRight: peakRight))
     }
@@ -233,6 +275,15 @@ public final class AudioProcessor: @unchecked Sendable {
         return x < 0 ? -shaped : shaped
     }
 
+    /// Keeps filter memory usable after a block: a NaN/Inf (from a bad input sample) would otherwise stick until the
+    /// next reset, and tiny values decaying through the denormal range are slow on some CPUs.
+    @inline(__always)
+    private static func sanitize(_ states: UnsafeMutablePointer<BiquadState>, count: Int) {
+        for index in 0..<count {
+            states[index].sanitize()
+        }
+    }
+
     // MARK: - Private
 
     private func stage(_ parameters: ProcessorParameters, sampleRate: Double, resetState: Bool) {
@@ -241,10 +292,13 @@ public final class AudioProcessor: @unchecked Sendable {
         var preamp = 1.0
         for equalizer in parameters.equalizers where equalizer.isActive {
             preamp *= equalizer.preampLinear
-            coefficients += equalizer.activeCoefficients(sampleRate: sampleRate)
+            coefficients += equalizer.processingCoefficients(sampleRate: sampleRate)
         }
         let count = min(coefficients.count, Self.maxFilters)
         let smoothing = 1 - exp(-1 / (Self.gainSmoothingTime * sampleRate))
+        let channelGains = parameters.channelGains
+        // The band layout: which bands sit in which filter slot. Gains alone never change it.
+        let layout = Self.layout(of: parameters)
 
         withLock {
             self.parameters = parameters
@@ -255,10 +309,13 @@ public final class AudioProcessor: @unchecked Sendable {
                 }
             }
             pendingFilterCount = count
-            pendingPreamp = preamp
-            pendingGains = parameters.channelGains
+            // The filters are linear, so the preamp can join the smoothed output gain (no step when it changes).
+            pendingGains = (channelGains.left * preamp, channelGains.right * preamp)
             pendingLimiter = parameters.limiterEnabled
             pendingSmoothing = smoothing
+            pendingCrossfadeFrames = Int(Self.crossfadeTime * sampleRate)
+            pendingLayoutChanged = pendingLayoutChanged || layout != stagedLayout
+            stagedLayout = layout
             pendingResetState = pendingResetState || resetState
             hasPending = true
         }
@@ -269,15 +326,27 @@ public final class AudioProcessor: @unchecked Sendable {
         defer { os_unfair_lock_unlock(lock) }
         guard hasPending else { return }
 
-        if pendingFilterCount > 0 {
-            filters.update(from: pendingFilters, count: pendingFilterCount)
-        }
-        if pendingResetState || pendingFilterCount != filterCount {
+        let layoutChanged = pendingLayoutChanged || pendingFilterCount != filterCount
+        if pendingResetState || !isPrimed {
+            // New sample rate (or first use): all coefficients change meaning, start clean.
+            statesLeft.update(repeating: BiquadState(), count: Self.maxFilters)
+            statesRight.update(repeating: BiquadState(), count: Self.maxFilters)
+            fadeRemaining = 0
+        } else if layoutChanged {
+            // Keep the current chain running for a moment and crossfade into the new one.
+            fadeFilters.update(from: filters, count: filterCount)
+            fadeStatesLeft.update(from: statesLeft, count: filterCount)
+            fadeStatesRight.update(from: statesRight, count: filterCount)
+            fadeCount = filterCount
+            fadeRemaining = pendingCrossfadeFrames
             statesLeft.update(repeating: BiquadState(), count: Self.maxFilters)
             statesRight.update(repeating: BiquadState(), count: Self.maxFilters)
         }
+        if pendingFilterCount > 0 {
+            filters.update(from: pendingFilters, count: pendingFilterCount)
+        }
         filterCount = pendingFilterCount
-        preamp = pendingPreamp
+        crossfadeFrames = pendingCrossfadeFrames
         targetGains = pendingGains
         limiterEnabled = pendingLimiter
         smoothing = pendingSmoothing
@@ -286,7 +355,13 @@ public final class AudioProcessor: @unchecked Sendable {
             isPrimed = true
         }
         pendingResetState = false
+        pendingLayoutChanged = false
         hasPending = false
+    }
+
+    /// What decides the filter layout: the active equalizers' band types and frequencies (not their gains).
+    private static func layout(of parameters: ProcessorParameters) -> [[EqualizerBand.Slot]] {
+        parameters.equalizers.filter(\.isActive).map { $0.bands.map(\.slot) }
     }
 
     private func publishMeters(_ reading: Meters) {

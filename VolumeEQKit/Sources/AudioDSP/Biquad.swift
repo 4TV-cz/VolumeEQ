@@ -127,4 +127,16 @@ public struct BiquadState: Sendable {
         z2 = c.b2 * x - c.a2 * y
         return y
     }
+
+    /// Clears memory that went non-finite and flushes values in or near the denormal range to zero.
+    @inline(__always)
+    public mutating func sanitize() {
+        if !z1.isFinite || !z2.isFinite {
+            z1 = 0
+            z2 = 0
+            return
+        }
+        if abs(z1) < 1e-20 { z1 = 0 }
+        if abs(z2) < 1e-20 { z2 = 0 }
+    }
 }
