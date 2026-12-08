@@ -27,6 +27,7 @@ build:
 
 test:
 	swift test --package-path $(KIT) $(TEST_FLAGS)
+	swift test --package-path $(APP_PKG) $(TEST_FLAGS)
 
 cli:
 	swift build --package-path $(KIT) -c release --product volumectl

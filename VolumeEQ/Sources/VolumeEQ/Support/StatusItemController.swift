@@ -120,6 +120,7 @@ final class StatusItemController: NSObject {
         stopWatchingForDismissal()
         panel.orderOut(nil)
         statusItem.button?.highlight(false)
+        model.saveSettings()
     }
 
     /// The panel stays up while an equalizer editor is open, if the user asked for that.

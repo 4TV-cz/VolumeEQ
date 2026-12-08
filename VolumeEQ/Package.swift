@@ -31,6 +31,7 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", infoPlist]),
             ]
         ),
+        .testTarget(name: "VolumeEQTests", dependencies: ["VolumeEQ"], path: "Tests/VolumeEQTests"),
     ],
     swiftLanguageModes: [.v6]
 )

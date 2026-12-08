@@ -87,14 +87,13 @@ first.
 
 ## Phase 2 — Data safety and app bugs
 
-- [ ] **M** One settings entry that fails to decode wipes *all* per-app settings, device EQs or presets: `load`
-  uses `try?` and returns `[:]`, and the next slider move saves that (`AppAudioSettings.swift:133`). Decode per
-  entry and log failures, back up the raw data before overwriting, and clamp volume / balance / software volume.
-- [ ] **S** The legacy-EQ migration deletes the old key before checking for a default output
-  (`AppAudioSettings.swift:118`, `MixerModel.swift:735`). Delete only after a successful migration.
-- [ ] **S** Settings are JSON-encoded on every change and only flushed on `willTerminate`
-  (`AppAudioSettings.swift:139`): a crash or `kill` loses up to 400 ms. Encode in `flush()`, and also flush when the
-  panel or an editor closes.
+- [x] **M** One settings entry that failed to decode wiped *all* per-app settings, device EQs or presets. Now
+  every entry is decoded on its own; unreadable ones are logged and dropped, and the stored data is first kept as
+  `<key>.unreadable.<timestamp>`. Volume, balance and software volume are clamped; a preset without an id loads.
+- [x] **S** The legacy-EQ migration deleted the old key before checking for a default output. Now it's deleted
+  only once migrated (or deliberately dropped), and the migration runs on every device reload.
+- [x] **S** Settings were JSON-encoded on every change and only flushed on `willTerminate`. Now they're encoded in
+  `flush()`, which also runs when the panel or any window closes.
 - [ ] **S** `volumeeq://panel?rect=` accepts `nan`, `inf` and empty fields (`PanelRequest.swift:31`); `nan`
   reaches `NSWindow.setFrame`. Use `omittingEmptySubsequences: false` and require finite values.
 - [ ] **M** Panel placement is only clamped along the bar (`PanelRequest.swift:58`, `StatusItemController.swift:212`):
@@ -190,12 +189,13 @@ first.
 
 ## Phase 5 — Tests
 
-`make test` runs 71 tests in 3 targets (DSP 50, taps 17, devices 4); the app package has none.
+`make test` runs 79 tests in 4 targets (DSP 50, taps 17, devices 4, app 8).
 
-- [ ] **M** A `VolumeEQCore` library target in the app package (the executable's `-sectcreate` flags make it hard
-  to test directly), with Swift Testing suites for `PanelRequest` parsing, `PanelPlacement` (each edge, panel
-  taller than the screen, negative screen origins), `SettingsStore` on `UserDefaults(suiteName:)` (round trip, old
-  payloads, one corrupt entry), `BuildInfo`, `LevelMeters`, `TapPlanner`. Add it to `make test`.
+- [x] **S** A test target for the app package. SwiftPM tests the executable target directly (`@testable import
+  VolumeEQ`, no library split needed); `make test` runs it. `SettingsStoreTests` (8 tests): round trip, deferred
+  writes, old payloads, one unreadable entry, unreadable list, garbage, clamping, legacy EQ.
+- [ ] **M** More app suites: `PanelRequest` parsing, `PanelPlacement` (each edge, panel taller than the screen,
+  negative screen origins), `BuildInfo`, `LevelMeters`, `TapPlanner`.
 - [ ] **M** `StereoBufferBridge`: interleaved / non-interleaved, input channel offset, mono tap and mono output,
   more than 2 output channels, > 4096 frames, NULL buffers, `writesOutput: false`.
 - [x] **M** `TapCoordinator` diffing with a fake session (`TapCoordinatorTests`, 10 tests): parameter-only → no

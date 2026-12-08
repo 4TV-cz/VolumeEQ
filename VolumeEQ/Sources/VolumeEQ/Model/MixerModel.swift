@@ -130,7 +130,6 @@ final class MixerModel {
         monitors.teardownDelay = .seconds(15) // reopening the menu soon after reuses them
         installSystemListeners()
         reloadDevices()
-        migrateLegacySystemEqualizer()
         reloadProcesses()
         refreshPermission()
         if volumeKeysEnabled { volumeKeys.start() }
@@ -146,6 +145,10 @@ final class MixerModel {
                 self?.coordinator.removeAll()
                 self?.monitors.removeAll()
             }
+        }
+        // An editor or Settings closed: save what was changed in it.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.store.flush() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -631,6 +634,7 @@ final class MixerModel {
         let inputID = try? AudioSystem.defaultDeviceID(.input)
         defaultOutput = outputDevices.first { $0.id == outputID }
         defaultInput = inputDevices.first { $0.id == inputID }
+        migrateLegacySystemEqualizer()
         installVolumeListeners()
         refreshVolumes()
         reconcileTaps()
@@ -742,12 +746,21 @@ final class MixerModel {
     }
 
     /// Version 0.1 had one system-wide EQ; it becomes the EQ of the current default output device.
+    /// Kept until there is a default output to give it to.
     private func migrateLegacySystemEqualizer() {
-        guard let legacy = store.takeLegacySystemEqualizer(), let uid = defaultOutput?.uid,
-              deviceSettings[uid]?.equalizer == nil || deviceSettings[uid]?.equalizer == EqualizerSettings()
-        else { return }
-        log.notice("Migrated the system EQ to output device \(uid, privacy: .public)")
-        updateDeviceSettings(uid) { $0.equalizer = legacy }
+        guard let legacy = store.legacySystemEqualizer, let uid = defaultOutput?.uid else { return }
+        if deviceSettings[uid]?.equalizer == nil || deviceSettings[uid]?.equalizer == EqualizerSettings() {
+            updateDeviceSettings(uid) { $0.equalizer = legacy }
+            log.notice("Migrated the system EQ to output device \(uid, privacy: .public)")
+        } else {
+            log.notice("Dropped the old system EQ: output device \(uid, privacy: .public) already has one")
+        }
+        store.removeLegacySystemEqualizer()
+    }
+
+    /// Writes pending settings now (the panel or a window closed).
+    func saveSettings() {
+        store.flush()
     }
 
     // MARK: - Taps
