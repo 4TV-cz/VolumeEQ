@@ -31,11 +31,34 @@ enum EqualizerTarget: Hashable {
         case .app: "App EQ"
         }
     }
+}
+
+/// What an equalizer editor window edits. The output editor follows the current output device: switching outputs
+/// (in the panel, in System Settings, by plugging in headphones) switches the open editor to that device's EQ,
+/// spectrum and pan. Each device keeps its own EQ.
+enum EditorSubject: Hashable {
+    case currentOutput
+    case app(bundleID: String, name: String)
+
+    init(_ target: EqualizerTarget) {
+        switch target {
+        case .device: self = .currentOutput
+        case .app(let bundleID, let name): self = .app(bundleID: bundleID, name: name)
+        }
+    }
 
     var windowID: String {
         switch self {
-        case .device(let uid, _): "eq.device.\(uid)"
+        case .currentOutput: "eq.output"
         case .app(let bundleID, _): "eq.app.\(bundleID)"
+        }
+    }
+
+    /// The target it stands for with this default output; nil = there is no output device.
+    func target(defaultOutput: (uid: String, name: String)?) -> EqualizerTarget? {
+        switch self {
+        case .currentOutput: defaultOutput.map { .device(uid: $0.uid, name: $0.name) }
+        case .app(let bundleID, let name): .app(bundleID: bundleID, name: name)
         }
     }
 }
@@ -117,7 +140,10 @@ final class MixerModel {
     /// already applied inside the tap). The output meter is scaled by it so it follows the Output slider and mute.
     @ObservationIgnored private var outputPostGain = StereoLevel(left: 1, right: 1)
     /// Equalizer editors currently on screen; each gets live per-band levels.
-    @ObservationIgnored private var visibleEditors: Set<EqualizerTarget> = []
+    /// Open equalizer editors; `editorTargets` is what they show now.
+    @ObservationIgnored private var visibleEditors: Set<EditorSubject> = []
+
+    private var editorTargets: Set<EqualizerTarget> { Set(visibleEditors.compactMap { target(for: $0) }) }
     /// Which processor feeds each open editor's band meters, and with which bands.
     /// Processors whose analyzer runs for an open equalizer editor.
     @ObservationIgnored private var analyzedProcessors: [ObjectIdentifier: AudioProcessor] = [:]
@@ -330,10 +356,15 @@ final class MixerModel {
         defaultOutput.map { .device(uid: $0.uid, name: $0.name) }
     }
 
+    /// What an editor window edits right now.
+    func target(for subject: EditorSubject) -> EqualizerTarget? {
+        subject.target(defaultOutput: defaultOutput.map { ($0.uid, $0.name) })
+    }
+
     /// The editor a `volumeeq://equalizer` request asks for: an app's (named as listed, else as installed), or the
     /// current output's.
-    func target(for request: EditorRequest) -> EqualizerTarget? {
-        guard let bundleID = request.bundleID else { return defaultOutputTarget }
+    func subject(for request: EditorRequest) -> EditorSubject {
+        guard let bundleID = request.bundleID else { return .currentOutput }
         let name = allApps.first { $0.bundleID == bundleID }?.name
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
                 .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
@@ -394,13 +425,13 @@ final class MixerModel {
     // MARK: - Meters (single reader of the processors' peak meters)
 
     /// An equalizer editor window appeared or went away: its band meters need a level source while visible.
-    func setEditorVisible(_ target: EqualizerTarget, _ visible: Bool) {
+    func setEditorVisible(_ subject: EditorSubject, _ visible: Bool) {
         if visible {
-            guard visibleEditors.insert(target).inserted else { return }
+            guard visibleEditors.insert(subject).inserted else { return }
         } else {
-            guard visibleEditors.remove(target) != nil else { return }
+            guard visibleEditors.remove(subject) != nil else { return }
             syncAnalyzers()
-            meters.clearSpectrum(target)
+            meters.retainSpectra(editorTargets)
         }
         scheduleMeterTimer()
         reconcileMonitors()
@@ -425,11 +456,11 @@ final class MixerModel {
             monitors.apply([:])
             return
         }
-        let editedDevices = Set(visibleEditors.compactMap { target -> String? in
+        let editedDevices = Set(editorTargets.compactMap { target -> String? in
             if case .device(let uid, _) = target { return uid }
             return nil
         })
-        let editedApps = Set(visibleEditors.compactMap { target -> String? in
+        let editedApps = Set(editorTargets.compactMap { target -> String? in
             if case .app(let bundleID, _) = target { return bundleID }
             return nil
         })
@@ -533,7 +564,9 @@ final class MixerModel {
             let spectrum = processor.consumeSpectrum()
             if spectrum.left.count == AudioProcessor.analyzerFrequencies.count { readings[id] = spectrum }
         }
-        for target in visibleEditors {
+        let targets = editorTargets
+        meters.retainSpectra(targets) // an output editor that moved to another device drops the old one's display
+        for target in targets {
             let processors = sources[target] ?? []
             guard !processors.isEmpty else {
                 meters.clearSpectrum(target)
@@ -551,7 +584,7 @@ final class MixerModel {
     private func syncAnalyzers() -> [EqualizerTarget: [AudioProcessor]] {
         var sources: [EqualizerTarget: [AudioProcessor]] = [:]
         var needed: [ObjectIdentifier: AudioProcessor] = [:]
-        for target in visibleEditors {
+        for target in editorTargets {
             let processors = analyzerProcessors(for: target)
             sources[target] = processors
             for processor in processors { needed[ObjectIdentifier(processor)] = processor }

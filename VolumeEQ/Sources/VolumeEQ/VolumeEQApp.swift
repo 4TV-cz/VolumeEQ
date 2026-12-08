@@ -85,11 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openEditor(_ request: EditorRequest) {
         guard let model else { return }
-        guard let target = model.target(for: request) else {
-            Logger(subsystem: "VolumeEQ", category: "app").notice("No output device for an equalizer request")
-            return
-        }
-        EqualizerView.present(target, model: model)
+        EqualizerView.present(model.subject(for: request), model: model)
     }
 
     /// Never shown (menu bar app), but provides the standard shortcuts in VolumeEQ's windows:

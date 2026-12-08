@@ -167,7 +167,7 @@ struct OutputEqualizerRow: View {
                 Spacer(minLength: 8)
                 EqualizerPresetMenu(target: target, style: .panel)
                     .opacity(equalizer.isEnabled ? 1 : 0.6)
-                Button("Edit…") { EqualizerView.present(target, model: model) }
+                Button("Edit…") { EqualizerView.present(.currentOutput, model: model) }
                     .buttonStyle(.borderless)
             }
             if let error = model.tapErrors[TapCoordinator.systemKey] {

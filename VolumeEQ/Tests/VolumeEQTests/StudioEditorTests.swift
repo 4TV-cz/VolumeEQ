@@ -142,3 +142,40 @@ import Testing
         #expect(roundTrip.balance == -0.4)
     }
 }
+
+@Suite struct EditorSubjectTests {
+    @Test func outputEditorFollowsTheCurrentOutput() {
+        let subject = EditorSubject(.device(uid: "rc505", name: "RC-505mk2"))
+        #expect(subject == .currentOutput)
+        #expect(subject.target(defaultOutput: ("rc505", "RC-505mk2")) == .device(uid: "rc505", name: "RC-505mk2"))
+        // The output changes: the same editor now edits the new device.
+        #expect(subject.target(defaultOutput: ("builtin", "MacBook Pro Speakers"))
+            == .device(uid: "builtin", name: "MacBook Pro Speakers"))
+        #expect(subject.target(defaultOutput: nil) == nil)
+    }
+
+    @Test func appEditorStaysWithItsApp() {
+        let subject = EditorSubject(.app(bundleID: "com.spotify.client", name: "Spotify"))
+        #expect(subject.target(defaultOutput: ("builtin", "Speakers")) == .app(bundleID: "com.spotify.client", name: "Spotify"))
+        #expect(subject.target(defaultOutput: nil) == .app(bundleID: "com.spotify.client", name: "Spotify"))
+    }
+
+    @MainActor @Test func oneOutputWindowWhateverTheDevice() {
+        #expect(EditorSubject(.device(uid: "a", name: "A")).windowID == EditorSubject(.device(uid: "b", name: "B")).windowID)
+        #expect(EditorSubject.currentOutput.windowID != EditorSubject.app(bundleID: "x", name: "X").windowID)
+        #expect(EditorSubject.currentOutput.windowID.hasPrefix(WindowPresenter.editorPrefix))
+        #expect(EditorSubject.app(bundleID: "x", name: "X").windowID.hasPrefix(WindowPresenter.editorPrefix))
+    }
+
+    @MainActor @Test func theOldDevicesDisplayIsDropped() {
+        let meters = LevelMeters()
+        let old = EqualizerTarget.device(uid: "rc505", name: "RC-505mk2")
+        let new = EqualizerTarget.device(uid: "builtin", name: "Speakers")
+        let reading = AudioProcessor.Spectrum(input: [0.1], left: [0.1], right: [0.1])
+        meters.updateSpectrum(old, reading: reading, frequencies: [1_000], elapsed: 0.03)
+        meters.updateSpectrum(new, reading: reading, frequencies: [1_000], elapsed: 0.03)
+        meters.retainSpectra([new])
+        #expect(meters.spectra[old] == nil)
+        #expect(meters.spectra[new] != nil)
+    }
+}

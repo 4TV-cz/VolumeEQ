@@ -135,6 +135,9 @@ first.
   reopen. Drop editors on close; refresh Settings when its window is shown.
 - [ ] **S** **(verify)** Double-click to reset an EQ band likely never fires: the parent's tap gesture loses to the
   slider's drag gesture (`EqualizerView.swift:120`, `VerticalSlider.swift:39`). Move it into `VerticalSlider`.
+- [x] **S** An open output EQ editor stayed on the device it was opened for when the output changed (reported
+  2026-12-08). It now follows the current output (`EditorSubject`), title, pan and spectrum included; verified by
+  switching RC-505 → MacBook Pro Speakers → RC-505 with the editor open.
 - [x] **S** The EQ band binding getter had no bounds check and could crash when the band count changed (AutoEq
   import ↔ graphic preset). It now reads 0 for a band that is gone.
 - [x] **S** The band analyzer capped at 32 bands but the app compared against the full count, so editor meters

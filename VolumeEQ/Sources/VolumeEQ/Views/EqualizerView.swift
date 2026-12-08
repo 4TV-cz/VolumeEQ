@@ -1,22 +1,59 @@
 import AudioDSP
 import SwiftUI
 
-/// The studio equalizer editor: a live L / R spectrum with max and min traces behind the EQ curve (drag its nodes),
-/// one fader per band with its level, and an output strip with meters, peak / max / min readouts and the pan knob.
+/// An equalizer editor window. The output editor follows the current output device (title included); with no
+/// output device it says so.
 struct EqualizerView: View {
     @Environment(MixerModel.self) private var model
-    let target: EqualizerTarget
+    let subject: EditorSubject
     /// Owned by the window for as long as it exists.
     let interaction: EditorInteraction
 
-    static func present(_ target: EqualizerTarget, model: MixerModel) {
+    static func present(_ subject: EditorSubject, model: MixerModel) {
         WindowPresenter.shared.show(
-            id: target.windowID, title: target.title,
+            id: subject.windowID, title: title(model.target(for: subject)),
             appearance: NSAppearance(named: .darkAqua), background: StudioPalette.backgroundNSColor
         ) {
-            EqualizerView(target: target, interaction: EditorInteraction()).environment(model)
+            EqualizerView(subject: subject, interaction: EditorInteraction()).environment(model)
         }
     }
+
+    static func present(_ target: EqualizerTarget, model: MixerModel) {
+        present(EditorSubject(target), model: model)
+    }
+
+    static func title(_ target: EqualizerTarget?) -> String {
+        target?.title ?? "Output EQ"
+    }
+
+    var body: some View {
+        let target = model.target(for: subject)
+        Group {
+            if let target {
+                EqualizerEditor(target: target)
+            } else {
+                Text("No output device")
+                    .font(.system(size: 13))
+                    .foregroundStyle(StudioPalette.label)
+                    .frame(width: 640, height: 240)
+            }
+        }
+        .padding(16)
+        .background(StudioPalette.background)
+        .environment(\.colorScheme, .dark)
+        .environment(interaction)
+        // The analyzer runs only while this window is on screen.
+        .background(WindowVisibilityReader { visible in model.setEditorVisible(subject, visible) })
+        .background(WindowTitleUpdater(title: Self.title(target)))
+    }
+}
+
+/// The studio equalizer editor for one target: a live L / R spectrum with max and min traces behind the EQ curve
+/// (drag its nodes), one fader per band with its level, and an output strip with meters, peak / max / min readouts
+/// and the pan knob.
+private struct EqualizerEditor: View {
+    @Environment(MixerModel.self) private var model
+    let target: EqualizerTarget
 
     var body: some View {
         let equalizer = model.equalizer(for: target)
@@ -35,12 +72,6 @@ struct EqualizerView: View {
             .frame(width: max(620, CGFloat(equalizer.bands.count) * 56 + 70))
             OutputStripView(target: target)
         }
-        .padding(16)
-        .background(StudioPalette.background)
-        .environment(\.colorScheme, .dark)
-        .environment(interaction)
-        // The analyzer runs only while this window is on screen.
-        .background(WindowVisibilityReader { visible in model.setEditorVisible(target, visible) })
     }
 
     private func header(_ equalizer: EqualizerSettings) -> some View {

@@ -57,6 +57,13 @@ final class LevelMeters {
         spectra[target]?.resetStatistics()
     }
 
+    /// Drops the displays of every target but these.
+    func retainSpectra(_ targets: Set<EqualizerTarget>) {
+        if spectra.keys.contains(where: { !targets.contains($0) }) {
+            spectra = spectra.filter { targets.contains($0.key) }
+        }
+    }
+
     func clearSpectrum(_ target: EqualizerTarget) {
         if spectra[target] != nil { spectra[target] = nil }
     }
