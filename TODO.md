@@ -84,6 +84,16 @@ first.
   device, and failures are logged.
 - [x] **S** If the output buffers were missing, the frame count was 0 and the watchdog saw silence. The frame
   count now comes from the tap input.
+- [x] **S** Two copies could run at once after the bundle-ID change: the single-instance lock was named after the
+  bundle ID. On 2026-12-08 the old `/Applications` copy and a new build both tapped Spotify; a tap start took 150 s
+  and then every client's IOProc stop/destroy call hung in coreaudiod (fixed only by restarting coreaudiod). The
+  lock now has a fixed name and also holds the legacy one.
+- [x] **S** `ProcessTap.startIO` looked up the output device by enumerating all devices (`AudioSystem.device(uid:)`),
+  reading the stream layout of every aggregate, our own mid-restart ones included; that read blocked the main thread.
+  It now asks the system object (`kAudioHardwarePropertyTranslateUIDToDevice`), and `AudioSystem.devices()` skips
+  our aggregates by UID before reading anything else from them.
+- [ ] **M** Every HAL call runs on the main thread: when coreaudiod is slow (see above) the menu, the panel and
+  quitting all freeze. Start and stop taps on a serial background queue and let the coordinator apply the results.
 
 ## Phase 2 — Data safety and app bugs
 

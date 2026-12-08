@@ -29,9 +29,12 @@ struct PanelRequest: Equatable {
         guard target == "panel" else { return nil }
         let items = components.queryItems ?? []
         if let raw = items.first(where: { $0.name == "rect" })?.value {
-            let numbers = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-            if numbers.count == 4, numbers[2] > 0, numbers[3] > 0 {
-                rect = NSRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+            // Exactly four finite numbers ("1,,2,3" or "nan" must not reach NSWindow.setFrame).
+            let numbers = raw.split(separator: ",", omittingEmptySubsequences: false)
+                .map { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if numbers.count == 4, let x = numbers[0], let y = numbers[1], let width = numbers[2], let height = numbers[3],
+               [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0 {
+                rect = NSRect(x: x, y: y, width: width, height: height)
             }
         }
         edge = items.first(where: { $0.name == "edge" })?.value.flatMap { Edge(rawValue: $0.lowercased()) }
@@ -53,22 +56,60 @@ enum PanelPlacement {
     static let screenMargin: CGFloat = 8
 
     /// Where a panel of `size` goes beside `rect` (a button on the `edge` side of the screen), kept inside
-    /// `visible`: above it for a bottom edge (growing upwards), under it for a top edge (growing downwards), next to
-    /// it for a left / right edge (top edge fixed, centred on the button where there's room).
+    /// `visible` on both axes: above it for a bottom edge (growing upwards), under it for a top edge (growing
+    /// downwards), next to it for a left / right edge (top edge fixed, centred on the button where there's room).
+    /// A panel larger than `visible` keeps its top (or, from a bottom bar, its bottom) inside.
     static func anchor(for size: NSSize, beside rect: NSRect, edge: PanelRequest.Edge, in visible: NSRect,
                        gap: CGFloat) -> StatusPanel.Anchor {
-        let m = screenMargin
-        func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { hi < lo ? lo : min(max(v, lo), hi) }
+        let area = bounds(in: visible)
+        let x: CGFloat
         switch edge {
-        case .bottom, .top:
-            let x = clamp(rect.midX - size.width / 2, visible.minX + m, visible.maxX - size.width - m)
-            return edge == .bottom ? .bottomLeft(NSPoint(x: x, y: rect.maxY + gap))
-                : .topLeft(NSPoint(x: x, y: rect.minY - gap))
-        case .left, .right:
-            let x = edge == .left ? rect.maxX + gap : rect.minX - gap - size.width
-            let top = clamp(rect.midY + size.height / 2, visible.minY + m + size.height, visible.maxY - m)
-            return .topLeft(NSPoint(x: x, y: top))
+        case .bottom, .top: x = rect.midX - size.width / 2
+        case .left: x = rect.maxX + gap
+        case .right: x = rect.minX - gap - size.width
         }
+        let left = clamp(x, area.minX, area.maxX - size.width)
+        switch edge {
+        case .bottom:
+            return .bottomLeft(NSPoint(x: left, y: clamp(rect.maxY + gap, area.minY, area.maxY - size.height)))
+        case .top:
+            return .topLeft(NSPoint(x: left, y: clamp(rect.minY - gap, area.minY + size.height, area.maxY, keepHigh: true)))
+        case .left, .right:
+            let top = clamp(rect.midY + size.height / 2, area.minY + size.height, area.maxY, keepHigh: true)
+            return .topLeft(NSPoint(x: left, y: top))
+        }
+    }
+
+    /// Where the panel may be: `visible` (the screen without menu bar and Dock) less a margin at the sides and the
+    /// bottom. No margin at the top: hanging from the menu bar the panel starts right under it.
+    static func bounds(in visible: NSRect) -> NSRect {
+        let m = screenMargin
+        return NSRect(x: visible.minX + m, y: visible.minY + m, width: max(0, visible.width - 2 * m),
+                      height: max(0, visible.height - m))
+    }
+
+    /// `frame`'s origin moved so the frame lies inside `bounds`. A frame taller than `bounds` keeps its top inside
+    /// (its bottom with `keepBottom`, for a panel standing on a bottom bar).
+    static func origin(of frame: NSRect, keptIn bounds: NSRect, keepBottom: Bool) -> NSPoint {
+        NSPoint(
+            x: clamp(frame.minX, bounds.minX, bounds.maxX - frame.width),
+            y: clamp(frame.minY, bounds.minY, bounds.maxY - frame.height, keepHigh: !keepBottom)
+        )
+    }
+
+    /// The apps list's height limit so a panel that is `panelHeight` tall with an apps list of `appsHeight` fits
+    /// into `available`: at most `AppsSection.maxHeight`, at least `minAppsHeight`.
+    static func appsMaxHeight(panelHeight: CGFloat, appsHeight: CGFloat, available: CGFloat) -> CGFloat {
+        let rest = max(0, panelHeight - appsHeight)
+        return min(AppsSection.maxHeight, max(minAppsHeight, available - rest))
+    }
+
+    static let minAppsHeight: CGFloat = 120
+
+    /// `value` within `low…high`; when the range is empty (the panel doesn't fit) `low`, or `high` with `keepHigh`.
+    static func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, keepHigh: Bool = false) -> CGFloat {
+        guard high >= low else { return keepHigh ? high : low }
+        return min(max(value, low), high)
     }
 
     /// The screen showing `rect` (most of it), else the main screen.

@@ -20,11 +20,15 @@ final class StatusItemController: NSObject {
     /// The last click outside the panel that closed it: a click on another app's button that sends
     /// `volumeeq://panel` closes the panel first, and then the request must not open it again (a toggle).
     private var lastOutsideClose: (time: Date, location: NSPoint)?
+    /// Whether the open panel hangs from the menu bar icon (it is placed again when the screens change).
+    private var openedFromStatusItem = false
+    private let layout = PanelLayout()
 
     init(model: MixerModel) {
         self.model = model
         let content = MenuBarContentView()
             .environment(model)
+            .environment(layout)
             .background(VisualEffectBackground(material: .popover))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.08)))
@@ -40,6 +44,18 @@ final class StatusItemController: NSObject {
         panel.onEscape = { [weak self] in self?.closePanel() }
         updateIcon()
         observeIcon()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screensChanged() }
+        }
+    }
+
+    /// Resolution, arrangement or a display came or went: place the panel again under the icon; a panel opened
+    /// for another app's button closes (that button may have moved).
+    private func screensChanged() {
+        guard panel.isVisible else { return }
+        if openedFromStatusItem { openPanel() } else { closePanel() }
     }
 
     var isPanelOpen: Bool { panel.isVisible }
@@ -75,6 +91,7 @@ final class StatusItemController: NSObject {
         guard let button = statusItem.button, let buttonWindow = button.window else { return }
         let buttonFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         show(beside: buttonFrame, edge: .top, screen: buttonWindow.screen ?? NSScreen.main, gap: 5)
+        openedFromStatusItem = true
         button.highlight(true)
     }
 
@@ -84,20 +101,22 @@ final class StatusItemController: NSObject {
             closePanel()
             return
         }
-        guard let rect = request.rect else {
-            openPanel()
-            return
-        }
-        // The click on the caller's button already closed the panel (the global click monitor saw it first).
+        // The click on the caller's button already closed the panel (the global click monitor saw it first). Without
+        // a rect the click can't be matched to the button, so any click in the last second counts.
         if let close = lastOutsideClose, Date().timeIntervalSince(close.time) < 1,
-           rect.insetBy(dx: -2, dy: -2).contains(close.location) {
+           request.rect.map({ $0.insetBy(dx: -2, dy: -2).contains(close.location) }) ?? true {
             lastOutsideClose = nil
             panelLog.debug("Panel request from the click that just closed it: staying closed")
+            return
+        }
+        guard let rect = request.rect else {
+            openPanel()
             return
         }
         let screen = PanelPlacement.screen(for: rect)
         let edge = request.resolvedEdge(in: screen?.frame ?? rect)
         show(beside: rect, edge: edge, screen: screen, gap: 6)
+        openedFromStatusItem = false
     }
 
     private func show(beside rect: NSRect, edge: PanelRequest.Edge, screen: NSScreen?, gap: CGFloat) {
@@ -107,6 +126,13 @@ final class StatusItemController: NSObject {
             if fitting.width > 0, fitting.height > 0 { panel.setContentSize(fitting) }
         }
         let visible = screen?.visibleFrame ?? rect
+        let bounds = PanelPlacement.bounds(in: visible)
+        panel.bounds = bounds
+        // Short screen: limit the apps list so the whole panel fits (it scrolls). It applies on the next layout,
+        // and the panel follows its content size.
+        layout.appsMaxHeight = PanelPlacement.appsMaxHeight(
+            panelHeight: panel.frame.height, appsHeight: layout.appsHeight, available: bounds.height
+        )
         panel.anchor(PanelPlacement.anchor(for: panel.frame.size, beside: rect, edge: edge, in: visible, gap: gap))
         lastOutsideClose = nil
         NSApp.activate()
@@ -180,6 +206,8 @@ final class StatusPanel: NSPanel {
     }
 
     var onEscape: (() -> Void)?
+    /// The area the panel must stay in while its content grows (see `PanelPlacement.bounds`).
+    var bounds: NSRect?
     private var anchored: Anchor?
 
     init<Content: View>(rootView: Content) {
@@ -216,6 +244,11 @@ final class StatusPanel: NSPanel {
         case .topLeft(let p): frame.origin = NSPoint(x: p.x, y: p.y - frame.height)
         case .bottomLeft(let p): frame.origin = p
         case nil: break
+        }
+        if let bounds {
+            var keepBottom = false
+            if case .bottomLeft = anchored { keepBottom = true }
+            frame.origin = PanelPlacement.origin(of: frame, keptIn: bounds, keepBottom: keepBottom)
         }
         super.setFrame(frame, display: flag)
         invalidateShadow()

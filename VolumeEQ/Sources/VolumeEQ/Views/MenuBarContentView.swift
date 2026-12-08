@@ -177,8 +177,20 @@ struct OutputEqualizerRow: View {
     }
 }
 
+/// Layout limits the panel controller sets for the content (absent outside the menu bar panel).
+@MainActor @Observable
+final class PanelLayout {
+    /// The apps list never grows beyond this (lower on short screens).
+    var appsMaxHeight = AppsSection.maxHeight
+    /// The apps list's current height, as laid out.
+    var appsHeight: CGFloat = 0
+}
+
 struct AppsSection: View {
+    static let maxHeight: CGFloat = 360
+
     @Environment(MixerModel.self) private var model
+    @Environment(PanelLayout.self) private var layout: PanelLayout?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -196,8 +208,9 @@ struct AppsSection: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: layout?.appsMaxHeight ?? Self.maxHeight)
                 .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { layout?.appsHeight = $0 }
             }
         }
     }

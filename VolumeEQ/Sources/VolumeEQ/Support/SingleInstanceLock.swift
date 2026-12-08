@@ -6,32 +6,43 @@ import Foundation
 /// Uses an advisory `flock` on a file in the per-user temporary directory; the kernel releases it when the
 /// process exits or crashes, so a stale lock can't block future launches.
 enum SingleInstanceLock {
-    /// Kept open for the lifetime of the process (closing it would release the lock).
-    nonisolated(unsafe) private static var descriptor: Int32 = -1
+    /// Kept open for the lifetime of the process (closing them would release the locks).
+    nonisolated(unsafe) private static var descriptors: [Int32] = []
 
-    static var lockPath: String {
-        let identifier = Bundle.main.bundleIdentifier ?? "VolumeEQ"
-        return (NSTemporaryDirectory() as NSString).appendingPathComponent("\(identifier).lock")
+    /// Fixed names, not the bundle ID: after the bundle ID changed (com.example.VolumeEQ → com.fourtv.volumeeq) an old
+    /// and a new copy each took their own lock, ran side by side and both tapped the same app, which left coreaudiod
+    /// hanging. The legacy name is held too, so an old copy started later exits as well.
+    static let lockNames = ["VolumeEQ.lock", "com.example.VolumeEQ.lock"]
+
+    static var lockPath: String { path(for: lockNames[0]) }
+
+    private static func path(for name: String) -> String {
+        (NSTemporaryDirectory() as NSString).appendingPathComponent(name)
     }
 
-    /// Returns true if this process now holds the lock. Retries for `timeout` seconds so a quick restart succeeds
+    /// Returns true if this process now holds every lock. Retries for `timeout` seconds so a quick restart succeeds
     /// while the previous instance is still shutting down.
     static func acquire(timeout: TimeInterval = 3) -> Bool {
-        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { return true } // can't create the lock file: don't block launching
         let deadline = Date().addingTimeInterval(timeout)
-        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK, Date() < deadline else {
-                close(fd)
-                return false
+        var held: [Int32] = []
+        for name in lockNames {
+            let fd = open(path(for: name), O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { continue } // can't create a lock file: don't block launching
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                guard errno == EWOULDBLOCK, Date() < deadline else {
+                    close(fd)
+                    held.forEach { close($0) }
+                    return false
+                }
+                usleep(100_000)
             }
-            usleep(100_000)
+            // Record the owner for diagnostics (`cat` the lock file).
+            let pid = "\(getpid())\n"
+            ftruncate(fd, 0)
+            _ = pid.withCString { write(fd, $0, strlen($0)) }
+            held.append(fd)
         }
-        // Record the owner for diagnostics (`cat` the lock file).
-        let pid = "\(getpid())\n"
-        ftruncate(fd, 0)
-        _ = pid.withCString { write(fd, $0, strlen($0)) }
-        descriptor = fd
+        descriptors = held
         return true
     }
 }
