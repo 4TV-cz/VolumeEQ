@@ -52,6 +52,28 @@ struct PanelRequest: Equatable {
     }
 }
 
+/// A request from another app to open an equalizer editor:
+///
+///     volumeeq://equalizer                          the current output device's EQ
+///     volumeeq://equalizer?app=com.spotify.client   an app's EQ
+struct EditorRequest: Equatable {
+    /// The app whose equalizer to open; nil = the current output device's.
+    var bundleID: String?
+
+    init(bundleID: String? = nil) {
+        self.bundleID = bundleID
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "volumeeq",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let target = (components.host?.isEmpty == false ? components.host : components.path)?.lowercased()
+        guard target == "equalizer" else { return nil }
+        let app = components.queryItems?.first { $0.name == "app" }?.value?.trimmingCharacters(in: .whitespaces)
+        bundleID = app?.isEmpty == false ? app : nil
+    }
+}
+
 enum PanelPlacement {
     static let screenMargin: CGFloat = 8
 

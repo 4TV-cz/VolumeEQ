@@ -32,8 +32,26 @@ public struct ProcessorParameters: Equatable, Sendable {
     var channelGains: (left: Double, right: Double) {
         guard !isMuted else { return (0, 0) }
         let volume = min(max(volume, 0), Self.maxVolume)
-        let balance = min(max(balance, -1), 1)
-        return (volume * (balance > 0 ? 1 - balance : 1), volume * (balance < 0 ? 1 + balance : 1))
+        let factors = Self.balanceFactors(balance)
+        return (volume * factors.left, volume * factors.right)
+    }
+
+    /// The gain a balance gives each channel: the far side is turned down, the near side stays at 1.
+    static func balanceFactors(_ balance: Double) -> (left: Double, right: Double) {
+        let balance = balance.isFinite ? min(max(balance, -1), 1) : 0
+        return (balance > 0 ? 1 - balance : 1, balance < 0 ? 1 + balance : 1)
+    }
+
+    /// One balance (plus a gain, ≤ 1) with the same effect as applying `first` and then `second` — for a stream that
+    /// gets both an app's and its output device's balance in one processor. Opposite balances turn both channels
+    /// down, which a balance alone can't express: that part is the gain.
+    public static func combinedBalance(_ first: Double, _ second: Double) -> (balance: Double, gain: Double) {
+        let a = balanceFactors(first), b = balanceFactors(second)
+        let left = a.left * b.left, right = a.right * b.right
+        let loudest = max(left, right)
+        guard loudest > 0 else { return (0, 0) }
+        let balance = left >= right ? -(1 - right / loudest) : 1 - left / loudest
+        return (balance, loudest)
     }
 }
 
@@ -66,6 +84,13 @@ public final class AudioProcessor: @unchecked Sendable {
     /// Longer than the gap between a 20 Hz tone's peaks (25 ms), so bass keeps one gain from peak to peak.
     public static let limiterHoldTime = 0.025
     public static let limiterReleaseTime = 0.5
+    /// The editor's spectrum: the 31 ISO third-octave bands from 20 Hz to 20 kHz.
+    public static let analyzerFrequencies: [Double] = [
+        20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800,
+        1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000, 5_000, 6_300, 8_000, 10_000, 12_500, 16_000, 20_000,
+    ]
+    /// Band-pass quality for a third of an octave.
+    public static let analyzerQ = 4.32
 
     private let lock: UnsafeMutablePointer<os_unfair_lock>
 
@@ -163,17 +188,58 @@ public final class AudioProcessor: @unchecked Sendable {
 
     // MARK: Band analyzer
 
-    /// Starts measuring the level around these centre frequencies (≈ one octave each), before and after
-    /// processing. Pass an empty array to switch the analyzer off.
-    public func setAnalyzerBands(_ frequencies: [Double]) {
-        analyzer.configure(frequencies: frequencies)
+    /// Starts measuring the level around these centre frequencies (band-pass filters of quality `q`; the default
+    /// is about one octave wide), before and after processing. Pass an empty array to switch the analyzer off.
+    public func setAnalyzerBands(_ frequencies: [Double], q: Double = 1.41) {
+        analyzer.configure(frequencies: frequencies, q: q)
     }
 
     public var analyzerBands: [Double] { analyzer.bandFrequencies }
 
-    /// Peak level per analyzer band (linear) since the previous call: `input` before processing, `output` after
-    /// (EQ, volume, limiter). Resets them. Use a single reader.
-    public func consumeSpectrum() -> (input: [Float], output: [Float]) {
+    /// What the analyzer measured since the previous `consumeSpectrum()`: peak levels, linear (1 = 0 dBFS).
+    public struct Spectrum: Equatable, Sendable {
+        /// Per band, before processing (mono sum).
+        public var input: [Float]
+        /// Per band, after processing (EQ, volume, balance, limiter).
+        public var left: [Float]
+        public var right: [Float]
+        /// Broadband peak of each channel before and after processing.
+        public var inputPeakLeft: Float
+        public var inputPeakRight: Float
+        public var peakLeft: Float
+        public var peakRight: Float
+
+        public static let empty = Spectrum(input: [], left: [], right: [])
+
+        public init(input: [Float], left: [Float], right: [Float], inputPeakLeft: Float = 0, inputPeakRight: Float = 0,
+                    peakLeft: Float = 0, peakRight: Float = 0) {
+            self.input = input
+            self.left = left
+            self.right = right
+            self.inputPeakLeft = inputPeakLeft
+            self.inputPeakRight = inputPeakRight
+            self.peakLeft = peakLeft
+            self.peakRight = peakRight
+        }
+
+        /// Per band, after processing: the louder channel.
+        public var output: [Float] { zip(left, right).map { max($0, $1) } }
+
+        /// Combines two readings of the same band layout (keeps the larger peak of each); a reading of another
+        /// layout replaces an empty one.
+        public func merged(with other: Spectrum) -> Spectrum {
+            guard other.left.count == left.count else { return left.isEmpty ? other : self }
+            func larger(_ a: [Float], _ b: [Float]) -> [Float] { zip(a, b).map { max($0, $1) } }
+            return Spectrum(
+                input: larger(input, other.input), left: larger(left, other.left), right: larger(right, other.right),
+                inputPeakLeft: max(inputPeakLeft, other.inputPeakLeft), inputPeakRight: max(inputPeakRight, other.inputPeakRight),
+                peakLeft: max(peakLeft, other.peakLeft), peakRight: max(peakRight, other.peakRight)
+            )
+        }
+    }
+
+    /// Peak levels per analyzer band and per channel since the previous call. Resets them. Use a single reader.
+    public func consumeSpectrum() -> Spectrum {
         analyzer.consume()
     }
 
@@ -278,7 +344,7 @@ public final class AudioProcessor: @unchecked Sendable {
                 r = Self.softClip(r * limitGain)
             }
             if analyzing {
-                analyzer.analyze(input: 0.5 * (Double(inLeft) + Double(inRight)), output: 0.5 * (l + r))
+                analyzer.analyze(inputLeft: Double(inLeft), inputRight: Double(inRight), left: l, right: r)
             }
             let outLeft = Float(l), outRight = Float(r)
             left[frame] = outLeft

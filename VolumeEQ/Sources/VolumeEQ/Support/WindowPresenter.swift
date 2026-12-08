@@ -25,7 +25,11 @@ final class WindowPresenter {
         windows.contains { $0.key.hasPrefix(Self.editorPrefix) && $0.value.isVisible }
     }
 
-    func show<Content: View>(id: String, title: String, @ViewBuilder content: () -> Content) {
+    /// - Parameters:
+    ///   - appearance: forces the window's appearance (the equalizer editor is always dark).
+    ///   - background: window colour behind a transparent title bar, so the content runs up to the top.
+    func show<Content: View>(id: String, title: String, appearance: NSAppearance? = nil, background: NSColor? = nil,
+                             @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -36,6 +40,11 @@ final class WindowPresenter {
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
+        if let appearance { window.appearance = appearance }
+        if let background {
+            window.backgroundColor = background
+            window.titlebarAppearsTransparent = true
+        }
         window.center()
         windows[id] = window
         window.makeKeyAndOrderFront(nil)

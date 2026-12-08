@@ -244,4 +244,93 @@ import Testing
         run(processor, sine(1_000, amplitude: 0.5, count: 4_800))
         #expect(processor.consumeSpectrum().output.isEmpty)
     }
+
+    func runStereo(_ processor: AudioProcessor, left: [Float], right: [Float]) {
+        var left = left, right = right
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                var offset = 0
+                while offset < l.count {
+                    let count = min(512, l.count - offset)
+                    processor.process(left: l.baseAddress! + offset, right: r.baseAddress! + offset, frameCount: count)
+                    offset += count
+                }
+            }
+        }
+    }
+
+    @Test func channelsAreMeasuredSeparately() {
+        let processor = AudioProcessor(sampleRate: sampleRate)
+        processor.setAnalyzerBands(AudioProcessor.analyzerFrequencies, q: AudioProcessor.analyzerQ)
+        // 1 kHz on the left only, 125 Hz on the right only. The tones' onset rings every band once: measure the
+        // second second (both tones run whole cycles, so it continues seamlessly).
+        runStereo(processor, left: sine(1_000, amplitude: 0.5), right: sine(125, amplitude: 0.25))
+        _ = processor.consumeSpectrum()
+        runStereo(processor, left: sine(1_000, amplitude: 0.5), right: sine(125, amplitude: 0.25))
+        let spectrum = processor.consumeSpectrum()
+        let k1 = AudioProcessor.analyzerFrequencies.firstIndex(of: 1_000)!
+        let hz125 = AudioProcessor.analyzerFrequencies.firstIndex(of: 125)!
+        #expect(spectrum.left.count == 31 && spectrum.right.count == 31)
+        #expect(abs(spectrum.left[k1] - 0.5) < 0.03)
+        #expect(spectrum.right[k1] < 0.01)
+        #expect(abs(spectrum.right[hz125] - 0.25) < 0.02)
+        #expect(spectrum.left[hz125] < 0.02) // three octaves away: about −30 dB (a 2nd-order band-pass)
+        // A third of an octave away the tone is ≈ −7 dB, an octave away ≈ −16 dB.
+        #expect(spectrum.left[k1 + 1] < 0.25 && spectrum.left[k1 + 3] < 0.09)
+        #expect(abs(spectrum.peakLeft - 0.5) < 0.01 && abs(spectrum.peakRight - 0.25) < 0.01)
+        #expect(abs(spectrum.inputPeakLeft - 0.5) < 0.01)
+    }
+
+    @Test func balanceShowsInTheOutputChannels() {
+        let processor = AudioProcessor(sampleRate: sampleRate, parameters: ProcessorParameters(balance: 0.5))
+        processor.setAnalyzerBands(AudioProcessor.analyzerFrequencies, q: AudioProcessor.analyzerQ)
+        let tone = sine(1_000, amplitude: 0.4)
+        runStereo(processor, left: tone, right: tone)
+        let spectrum = processor.consumeSpectrum()
+        #expect(abs(spectrum.peakLeft - 0.2) < 0.01) // panned right: left at half
+        #expect(abs(spectrum.peakRight - 0.4) < 0.01)
+        #expect(abs(spectrum.inputPeakLeft - 0.4) < 0.01) // before processing: both full
+    }
+
+    @Test func topBandStaysStableAtLowSampleRates() {
+        // 20 kHz is above Nyquist at 32 kHz: the band is measured just below it instead of blowing up.
+        let processor = AudioProcessor(sampleRate: 32_000)
+        processor.setAnalyzerBands(AudioProcessor.analyzerFrequencies, q: AudioProcessor.analyzerQ)
+        let tone = (0..<32_000).map { 0.5 * Float(sin(2 * Double.pi * 1_000 * Double($0) / 32_000)) }
+        runStereo(processor, left: tone, right: tone)
+        let spectrum = processor.consumeSpectrum()
+        #expect(spectrum.left.allSatisfy { $0.isFinite && $0 <= 0.6 })
+    }
+
+    @Test func spectraMerge() {
+        let a = AudioProcessor.Spectrum(input: [0.1, 0.5], left: [0.2, 0.1], right: [0.3, 0], peakLeft: 0.4)
+        let b = AudioProcessor.Spectrum(input: [0.2, 0.1], left: [0.1, 0.3], right: [0, 0.2], peakRight: 0.6)
+        let merged = a.merged(with: b)
+        #expect(merged.input == [0.2, 0.5] && merged.left == [0.2, 0.3] && merged.right == [0.3, 0.2])
+        #expect(merged.peakLeft == 0.4 && merged.peakRight == 0.6)
+        #expect(AudioProcessor.Spectrum.empty.merged(with: a) == a)
+        #expect(a.output == [0.3, 0.1])
+    }
+}
+
+@Suite struct CombinedBalanceTests {
+    func gains(_ balance: Double, _ gain: Double = 1) -> (Double, Double) {
+        let parameters = ProcessorParameters(volume: gain, balance: balance)
+        return parameters.channelGains
+    }
+
+    @Test(arguments: [(-1.0, 0.0), (-0.5, 0.3), (0.4, 0.4), (0.7, -0.2), (-0.3, 0.3), (1.0, -1.0), (0.0, 0.0)])
+    func combinedEqualsBothApplied(first: Double, second: Double) {
+        let combined = ProcessorParameters.combinedBalance(first, second)
+        let a = ProcessorParameters.balanceFactors(first), b = ProcessorParameters.balanceFactors(second)
+        let result = gains(combined.balance, combined.gain)
+        #expect(abs(result.0 - a.left * b.left) < 1e-12)
+        #expect(abs(result.1 - a.right * b.right) < 1e-12)
+    }
+
+    @Test func centredIsNeutral() {
+        let combined = ProcessorParameters.combinedBalance(0, 0)
+        #expect(combined.balance == 0 && combined.gain == 1)
+        #expect(ProcessorParameters.combinedBalance(0.25, 0).balance == 0.25)
+    }
 }

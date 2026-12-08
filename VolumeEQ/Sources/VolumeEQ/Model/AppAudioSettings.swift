@@ -35,13 +35,15 @@ struct AppAudioSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// What the user configured for one output device (keyed by device UID): an EQ that applies to everything
-/// played on it, and a software volume for devices without a hardware volume control (HDMI, DisplayPort, …).
+/// What the user configured for one output device (keyed by device UID): an EQ and a balance that apply to
+/// everything played on it, and a software volume for devices without a hardware volume control (HDMI, …).
 struct OutputDeviceSettings: Codable, Equatable, Sendable {
     var equalizer = EqualizerSettings()
     /// 0…1, used only when the device has no hardware volume control.
     var softwareVolume: Double = 1
     var softwareMuted = false
+    /// -1 = left only … 0 = centre … +1 = right only (done in software, like the EQ).
+    var balance: Double = 0
 
     init(equalizer: EqualizerSettings = EqualizerSettings()) {
         self.equalizer = equalizer
@@ -52,6 +54,7 @@ struct OutputDeviceSettings: Codable, Equatable, Sendable {
         equalizer = try container.decodeIfPresent(EqualizerSettings.self, forKey: .equalizer) ?? EqualizerSettings()
         softwareVolume = clamped(try container.decodeIfPresent(Double.self, forKey: .softwareVolume), to: 0...1, default: 1)
         softwareMuted = try container.decodeIfPresent(Bool.self, forKey: .softwareMuted) ?? false
+        balance = clamped(try container.decodeIfPresent(Double.self, forKey: .balance), to: -1...1, default: 0)
     }
 
     var isDefault: Bool { self == OutputDeviceSettings() }

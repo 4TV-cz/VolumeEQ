@@ -34,15 +34,16 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Area | State |
 | --- | --- |
 | Device layer (list, default device, volume, mute, balance, sample rate, change listeners) | ✅ verified against real hardware via `volumectl` |
-| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, stereo-linked peak limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 93 tests in 4 targets) |
+| DSP (EQ, automatic headroom, presets, AutoEq import, smoothed gain, balance, stereo-linked peak limiter, meters, stereo third-octave analyzer) | ✅ unit-tested (`make test`: 117 tests in 4 targets) |
 | Per-app process discovery and grouping (helpers, WebKit, background agents → owning app) | ✅ verified with `volumectl apps` |
 | **Output EQ per device** (device-scoped tap) | ✅ **verified end-to-end** with real audio (44.1 kHz interface, auto preamp, no clipping) |
 | Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; first end-to-end run pending ([TODO.md](TODO.md), phase 0) |
 | Software volume + volume keys for outputs without volume control | 🟡 implemented; needs a run with an HDMI/DisplayPort output |
 | Silence watchdog, sample-rate tracking, sleep/wake & coreaudiod-restart recovery | ✅ implemented (watchdog logic unit-tested) |
-| Menu bar panel, stereo meters, EQ editor with live band meters, presets, persistence | ✅ |
+| Menu bar panel, stereo meters, presets, persistence | ✅ |
+| Studio EQ editor: live L/R spectrum with max/min traces, draggable curve nodes, faders with band meters, output meters with peak/max/min, pan knob | ✅ (checked on screen with a test signal) |
 | Settings window (General, Permissions, About with build number and release date), launch at login, single instance | ✅ |
-| `volumeeq://panel` URL for other apps | ✅ |
+| `volumeeq://panel` and `volumeeq://equalizer` URLs for other apps | ✅ |
 | `make release` / `make install` (zip, DMG, checksums, locally signed) | ✅ notarization not yet |
 | Known bugs, refactoring and planned features | ⏳ [TODO.md](TODO.md) |
 
@@ -58,13 +59,13 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Per-app 10-band EQ + preamp | Biquad cascade (RBJ cookbook) | `AudioDSP` | 🟡 |
 | System-wide EQ | **Output EQ per device**: device-scoped tap excluding own process and per-app-tapped apps | `CATapDescription(excludingProcesses:deviceUID:stream:)` + `isMixdown` | ✅ |
 | Output / input device switching, volume, mute | HAL default-device + volume properties | `kAudioHardwarePropertyDefault*Device`, `VirtualMainVolume` | ✅ |
-| Balance (device & per-app) | `VirtualMainBalance` / DSP balance | HAL / `AudioProcessor` | ✅ / 🟡 |
+| Balance (device & per-app) | `VirtualMainBalance` / DSP balance; the editor's pan knob sets an app's or an output's balance in the DSP | HAL / `AudioProcessor` | ✅ / 🟡 |
 | Sample rate per device | `kAudioDevicePropertyNominalSampleRate` | HAL | ✅ API (no UI) |
 | Activity indicator / recent-noise list | `kAudioProcessPropertyIsRunningOutput` + 60 s retention | HAL | ✅ |
-| Level meters | Stereo L/R segmented meters (green < −20, yellow < −6, red ≤ 0 dBFS; 30 Hz, 20 dB/s release): `AudioProcessor.consumeMeters()` → `LevelMeters` → `StereoLevelMeter`; listen-only taps meter apps VolumeEQ doesn't process; live per-band meters in the EQ editor | — | ✅ |
+| Level meters | Stereo L/R segmented meters (green < −20, yellow < −6, red ≤ 0 dBFS; 30 Hz, 20 dB/s release): `AudioProcessor.consumeMeters()` → `LevelMeters` → `StereoLevelMeter`; listen-only taps meter apps VolumeEQ doesn't process; EQ editor: 31-band third-octave analyzer per channel (`BandAnalyzer` → `SpectrumDisplay`) | — | ✅ |
 | Headphone EQ | Import AutoEq `ParametricEQ.txt` profiles (PK/LS/HS/LP/HP bands, up to 64 filters per chain) as a device or app EQ | `AutoEqImport` | ✅ |
 | EQ presets: custom | Save / apply / delete your own presets (any band layout) | `CustomPreset` | ✅ |
-| Clipping protection | Automatic preamp = −(largest boost of the curve); peak limiter as a last resort | `EqualizerSettings.effectivePreamp` | ✅ |
+| Clipping protection | Automatic headroom: the preamp stays at 0 dB, so a boost or cut changes only its frequencies; the stereo-linked peak limiter (−1 dBFS, 0.5 s release) lowers the level only while a boost would clip | `AudioProcessor` | ✅ |
 | Volume keys for HDMI/DisplayPort ("super volume keys") | Software volume in the device tap + media-key `CGEventTap` + on-screen HUD | `VolumeKeyMonitor`, Accessibility | 🟡 |
 | Launch at login | `SMAppService.mainApp` | ServiceManagement | ✅ |
 
@@ -207,7 +208,7 @@ Two quirks of a **Command-Line-Tools-only** setup (no Xcode), both already handl
 
 ```bash
 # 1. Build and test the engine
-make test                                   # 93 tests (Swift Testing; DSP, devices, taps, app)
+make test                                   # 117 tests (Swift Testing; DSP, devices, taps, app)
 
 # 2. Poke at the engine from the terminal (read-only commands)
 swift run --package-path VolumeEQKit volumectl devices
@@ -297,6 +298,13 @@ the Objective-C/Swift runtime. Parameters arrive through a preallocated mailbox 
   SwiftUI's `App` lifecycle opens a placeholder window. EQ editors and Settings are AppKit-managed windows
   (`WindowPresenter`).
 * Timers run in `RunLoop.Mode.common`, so meters keep moving while a slider is dragged.
+* The EQ editor (always dark) shows the analyzer of every tap that carries its audio. For an output device that is
+  the output tap or its listen-only monitor plus each app with its own tap on that device, merged band by band.
+  Each processor's analyzer is read once per tick and shared, because reading resets it. `SpectrumDisplay` adds the
+  ballistics: bands fall at 30 dB/s; the max and min traces hold for 2 s, then move at 10 dB/s; silence doesn't
+  count towards the min trace or the MIN readout.
+* An app with its own tap applies its output device's balance too: `ProcessorParameters.combinedBalance` turns the
+  two into one balance plus a gain.
 * `SettingsStore` keeps JSON in UserDefaults (writes debounced 400 ms). Per-app settings are keyed by bundle ID and
   stored only when they differ from the defaults; device settings are keyed by device UID.
 * Only one VolumeEQ runs, since two would both tap the same apps (`SingleInstanceLock`):
@@ -324,6 +332,9 @@ open "volumeeq://panel?rect=3528,6,126,38&edge=bottom"    # beside a button on a
 - `edge` is the screen edge the caller sits on (`top`, `bottom`, `left` or `right`). The panel opens away from it:
   above a bottom bar, growing upwards, or beside a left or right bar. Without `edge`, the nearest screen edge is used.
 - A click on the caller's button while the panel is open closes it, so the button works as a toggle.
+
+`volumeeq://equalizer` opens the current output device's equalizer editor, and
+`volumeeq://equalizer?app=<bundle ID>` (for example `com.spotify.client`) an app's.
 
 AppBar's Volume widget (`../appBar`) shows a small arrow for this when VolumeEQ is installed. The code is in
 `Support/PanelRequest.swift` (parsing and placement) and `StatusItemController.handle(_:)`.

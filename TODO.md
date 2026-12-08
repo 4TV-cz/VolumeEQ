@@ -33,6 +33,20 @@ first.
 
 ## Phase 1 — Audible bugs
 
+- [ ] **M** **Multichannel outputs lose 12 dB when processed.** On the Roland RC-505mk2 (8 output channels) a tap's
+  stereo mixdown averages the device channels into two (four per side): a left-only −12.04 dBFS tone arrives at
+  −24.1 dBFS, right silent (measured 2026-12-08 with `volumectl tap`, ×0.25 exactly). Everything VolumeEQ processes
+  on such a device (any EQ, volume or pan) plays 12 dB quieter than the original. Fix: tap in the device's own
+  format (`isMixdown = false`), take L/R from `kAudioDevicePropertyPreferredChannelsForStereo`, pass the other
+  channels through. First try: `CATapDescription(processes:deviceUID:stream:)` delivered silence, so check the
+  stream index and the per-app variant before switching; test on a 2-channel output too. Careful: tap experiments
+  on this device wedged coreaudiod once (see the stream-usage note below).
+- [x] **M** Switching an EQ on made everything quieter: automatic headroom lowered the whole signal by the curve's
+  largest boost (−7.1 dB for Bass Boost), so the mids and highs dropped instead of the bass rising. Now the preamp
+  stays at 0 dB, a boost or cut changes only its own frequencies, and the peak limiter (release now 0.5 s) catches
+  what would clip. Built-in presets carry no preamp. Tests: `bassBoostLeavesMidsAndHighsAlone`,
+  `quietBassGetsTheFullBoost`, `loudBassIsLimitedNotClipped`.
+
 - [x] **M** Clicks when an EQ band crosses 0 dB, the EQ is toggled or a preset is applied: all filter state was
   cleared whenever the number of active filters changed. Now every band keeps a fixed filter slot
   (`EqualizerSettings.processingCoefficients`), state is reset only on a sample-rate change, and a layout change
@@ -121,10 +135,11 @@ first.
   reopen. Drop editors on close; refresh Settings when its window is shown.
 - [ ] **S** **(verify)** Double-click to reset an EQ band likely never fires: the parent's tap gesture loses to the
   slider's drag gesture (`EqualizerView.swift:120`, `VerticalSlider.swift:39`). Move it into `VerticalSlider`.
-- [ ] **S** The EQ band binding getter has no bounds check (`EqualizerView.swift:41`) and can crash when the band
-  count changes (AutoEq import ↔ graphic preset).
-- [ ] **S** The band analyzer caps at 32 bands but the app compares against the full count
-  (`BandAnalyzer.swift:11`, `MixerModel.swift:497`): editor meters never move for imports with more than 32 bands.
+- [x] **S** The EQ band binding getter had no bounds check and could crash when the band count changed (AutoEq
+  import ↔ graphic preset). It now reads 0 for a band that is gone.
+- [x] **S** The band analyzer capped at 32 bands but the app compared against the full count, so editor meters
+  never moved for imports with more than 32 bands. The analyzer now always measures the 31 third-octave bands and
+  each fader's meter reads the nearest one.
 - [ ] **S** More than 64 filters are cut off silently while the preamp is computed from all of them
   (`AudioProcessor.swift:246`). Warn or reject on import.
 - [ ] **M** AutoEq import (`AutoEqImport.swift`):
@@ -260,7 +275,8 @@ From the SoundSource 6 comparison and the earlier roadmap. Recommended order: A 
 - [ ] **M** "Bluetooth output only": when headphones become the input, switch the input back so they stay in
   high-quality A2DP.
 - [ ] **S** Lock input volume: undo mic-gain changes made by Zoom / Teams.
-- [ ] **M** Per-device max volume, balance slider (API exists), nickname, icon, hide device.
+- [ ] **M** Per-device max volume, nickname, icon, hide device. (A per-device balance exists since 0.3.0: the
+  output EQ editor's pan knob, done in the DSP.)
 - [ ] **M** Preferred device order: pick the next output from the list when the current one disconnects.
 - [ ] **S** Hide devices that can't be a system output (`kAudioDevicePropertyDeviceCanBeDefaultDevice`, e.g.
   "Microsoft Teams Audio").
@@ -282,6 +298,7 @@ From the SoundSource 6 comparison and the earlier roadmap. Recommended order: A 
   click or applied when a device connects.
 
 **D. Automation**
+- [x] **S** `volumeeq://equalizer[?app=<bundle ID>]` opens an equalizer editor.
 - [ ] **M** More `volumeeq://` actions (open settings, set volume, mute) and matching `volumectl` commands for
   Shortcuts' "Run Shell Script".
 - [ ] **M** Shortcuts actions with App Intents — check first whether they build with the Command Line Tools.
@@ -291,6 +308,14 @@ From the SoundSource 6 comparison and the earlier roadmap. Recommended order: A 
   `renderBlock` from the IOProc with preallocated buffers).
 - [ ] **M** Preset export / import as JSON, renaming; a browser for AutoEq profiles.
 - [ ] **M** Loudness / "magic boost" for small speakers.
+
+**G. Studio EQ editor** (0.3.0: live L/R third-octave spectrum with max/min traces, draggable nodes, output
+meters with peak/max/min, pan knob)
+- [ ] **M** Parametric editing on the chart: drag a node sideways for frequency, scroll or ⌥-drag for Q, add and
+  remove bands.
+- [ ] **S** Scroll wheel and arrow keys on the pan knob; ⌥-click to centre.
+- [ ] **M** Finer analyzer at low frequencies (FFT with 1/6-octave smoothing) and a freeze button.
+- [ ] **S** Not yet tried by hand: dragging nodes and the knob, double-click resets.
 
 **F. Routing**
 - [ ] **L** Output groups: stacked aggregate devices with drift compensation, system-wide or per app.

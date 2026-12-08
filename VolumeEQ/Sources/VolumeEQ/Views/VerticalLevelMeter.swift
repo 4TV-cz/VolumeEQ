@@ -51,48 +51,50 @@ struct VerticalLevelMeter: View {
     }
 }
 
-/// The live meter for one band of an open equalizer editor.
+/// The live meter beside one fader of an open equalizer editor: the analyzer band nearest to the fader's frequency.
 struct BandMeter: View {
     @Environment(MixerModel.self) private var model
     let target: EqualizerTarget
-    let index: Int
+    let frequency: Double
 
     var body: some View {
-        let levels = model.meters.spectra[target]
+        let levels = model.meters.spectra[target]?.levels(near: frequency)
         VerticalLevelMeter(
-            level: levels.flatMap { index < $0.output.count ? $0.output[index] : nil },
-            marker: levels.flatMap { index < $0.input.count ? $0.input[index] : nil }
+            level: levels.map { OutputStripView.linear($0.output) },
+            marker: levels.map { OutputStripView.linear($0.input) },
+            floorDecibels: -60
         )
     }
 }
 
-/// Explains the band meters, or why they're dark.
+/// Whether the editor's analyzer is live, or why it's dark.
 struct LiveMeterCaption: View {
     @Environment(MixerModel.self) private var model
     let target: EqualizerTarget
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if model.meters.spectra[target] != nil {
-                Image(systemName: "waveform").foregroundStyle(.green)
-                Text("Live: bars = level per band after the EQ · white mark = before the EQ")
+                Circle().fill(MeterPalette.green).frame(width: 6, height: 6)
+                    .shadow(color: MeterPalette.green.opacity(0.8), radius: 3)
+                Text("LIVE").font(.system(size: 10, weight: .bold)).tracking(1)
             } else {
-                Image(systemName: "waveform").foregroundStyle(.secondary)
+                Circle().fill(Color.white.opacity(0.25)).frame(width: 6, height: 6)
                 Text(idleText)
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .font(.system(size: 10))
+        .foregroundStyle(StudioPalette.label)
     }
 
     private var idleText: String {
         switch target {
         case .device(let uid, let name):
             uid == model.defaultOutput?.uid
-                ? "Play something to see live levels per band."
-                : "Live levels are shown when \(name) is the current output."
+                ? "Play something to see the spectrum."
+                : "Live when \(name) is the current output."
         case .app(_, let name):
-            "Play something in \(name) to see live levels per band."
+            "Play something in \(name) to see the spectrum."
         }
     }
 }

@@ -24,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
     /// A `volumeeq://panel` request that launched the app, handled once the panel exists.
     private var pendingPanelRequest: PanelRequest?
+    /// A `volumeeq://equalizer` request that launched the app, handled once the model exists.
+    private var pendingEditorRequest: EditorRequest?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Before touching any audio: only one VolumeEQ may run, since two would both tap the same apps.
@@ -41,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let request = pendingPanelRequest {
             pendingPanelRequest = nil
             statusItem?.handle(request)
+        }
+        if let request = pendingEditorRequest {
+            pendingEditorRequest = nil
+            openEditor(request)
         }
         // A second launch (another copy, `open -n`, the binary run directly) asks this one to show its panel.
         DistributedNotificationCenter.default().addObserver(
@@ -62,14 +68,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// `volumeeq://panel[?rect=x,y,w,h&edge=bottom]` from another app (a dock or bar button): toggles the panel there.
+    /// `volumeeq://equalizer[?app=<bundle ID>]` opens an equalizer editor.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
+            if let request = EditorRequest(url: url) {
+                if model != nil { openEditor(request) } else { pendingEditorRequest = request }
+                continue
+            }
             guard let request = PanelRequest(url: url) else {
                 Logger(subsystem: "VolumeEQ", category: "app").notice("Ignoring URL \(url.absoluteString, privacy: .public)")
                 continue
             }
             if let statusItem { statusItem.handle(request) } else { pendingPanelRequest = request }
         }
+    }
+
+    private func openEditor(_ request: EditorRequest) {
+        guard let model else { return }
+        guard let target = model.target(for: request) else {
+            Logger(subsystem: "VolumeEQ", category: "app").notice("No output device for an equalizer request")
+            return
+        }
+        EqualizerView.present(target, model: model)
     }
 
     /// Never shown (menu bar app), but provides the standard shortcuts in VolumeEQ's windows:

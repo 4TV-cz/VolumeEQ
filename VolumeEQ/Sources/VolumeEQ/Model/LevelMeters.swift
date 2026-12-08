@@ -1,3 +1,4 @@
+import AudioDSP
 import Foundation
 import Observation
 
@@ -7,12 +8,6 @@ struct StereoLevel: Equatable, Sendable {
     var right: Float
 
     static let silent = StereoLevel(left: 0, right: 0)
-}
-
-/// Level per frequency band, before (`input`) and after (`output`) processing.
-struct BandLevels: Equatable, Sendable {
-    var input: [Float]
-    var output: [Float]
 }
 
 /// Live output levels for the UI, keyed like the taps (bundle ID, or `TapCoordinator.systemKey`).
@@ -28,8 +23,8 @@ final class LevelMeters {
     nonisolated static let floorDecibels: Double = -40
 
     private(set) var levels: [String: StereoLevel] = [:]
-    /// Per-band levels for open equalizer editors.
-    private(set) var spectra: [EqualizerTarget: BandLevels] = [:]
+    /// The live analyzer of each open equalizer editor.
+    private(set) var spectra: [EqualizerTarget: SpectrumDisplay] = [:]
 
     /// - Parameter peaks: newest peak per key; keys without a reading are dropped.
     /// - Parameter elapsed: seconds since the previous update, for the release.
@@ -50,17 +45,16 @@ final class LevelMeters {
         if !levels.isEmpty { levels = [:] }
     }
 
-    func updateSpectrum(_ target: EqualizerTarget, input: [Float], output: [Float], elapsed: TimeInterval) {
-        let release = powf(10, -Self.releaseDecibelsPerSecond * Float(elapsed) / 20)
-        let previous = spectra[target]
-        func decay(_ new: [Float], _ old: [Float]?) -> [Float] {
-            new.enumerated().map { index, value in
-                let held = (old?.count == new.count ? old![index] : 0) * release
-                return Self.settle(max(value, held))
-            }
-        }
-        let next = BandLevels(input: decay(input, previous?.input), output: decay(output, previous?.output))
-        if next != previous { spectra[target] = next }
+    func updateSpectrum(_ target: EqualizerTarget, reading: AudioProcessor.Spectrum, frequencies: [Double],
+                        elapsed: TimeInterval) {
+        var display = spectra[target].flatMap { $0.frequencies == frequencies ? $0 : nil }
+            ?? SpectrumDisplay(frequencies: frequencies)
+        display.update(with: reading, elapsed: elapsed)
+        if display != spectra[target] { spectra[target] = display }
+    }
+
+    func resetStatistics(_ target: EqualizerTarget) {
+        spectra[target]?.resetStatistics()
     }
 
     func clearSpectrum(_ target: EqualizerTarget) {

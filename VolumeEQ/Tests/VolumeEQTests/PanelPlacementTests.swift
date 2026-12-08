@@ -149,3 +149,22 @@ import Testing
         #expect(PanelPlacement.appsMaxHeight(panelHeight: 640, appsHeight: 360, available: 300) == PanelPlacement.minAppsHeight)
     }
 }
+
+@Suite struct EditorRequestTests {
+    @Test func outputEqualizer() {
+        #expect(EditorRequest(url: URL(string: "volumeeq://equalizer")!) == EditorRequest())
+        #expect(EditorRequest(url: URL(string: "VolumeEQ:equalizer")!) == EditorRequest())
+    }
+
+    @Test func appEqualizer() {
+        #expect(EditorRequest(url: URL(string: "volumeeq://equalizer?app=com.spotify.client")!)
+            == EditorRequest(bundleID: "com.spotify.client"))
+        #expect(EditorRequest(url: URL(string: "volumeeq://equalizer?app=")!) == EditorRequest()) // empty = output
+    }
+
+    @Test func otherURLsAreNotEditorRequests() {
+        #expect(EditorRequest(url: URL(string: "volumeeq://panel")!) == nil)
+        #expect(EditorRequest(url: URL(string: "https://equalizer")!) == nil)
+        #expect(PanelRequest(url: URL(string: "volumeeq://equalizer")!) == nil)
+    }
+}
