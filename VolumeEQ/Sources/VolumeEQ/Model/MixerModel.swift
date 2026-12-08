@@ -795,6 +795,12 @@ final class MixerModel {
                     isMuted: settings.isMuted || chain.isMuted,
                     balance: settings.balance,
                     equalizers: equalizers
+                ),
+                // Once the app's own settings are gone it sounds like the device chain; keep that while draining.
+                drainParameters: ProcessorParameters(
+                    volume: chain.gain,
+                    isMuted: chain.isMuted,
+                    equalizers: chain.equalizer.map { [$0] } ?? []
                 )
             )
             tappedProcesses += app.processObjectIDs

@@ -43,17 +43,18 @@ first.
 - [ ] **S** A band's own coefficient change is still applied in one step: moving a band by 6 dB at once gives a
   step about 2.7× a normal sample step (measured on a 200 Hz tone, 1 kHz band). Interpolate the coefficients
   over a block, or crossfade like a layout change, if it's audible while dragging.
-- [ ] **M** Removing a per-app route plays the app with *neutral* parameters for 3 s (`TapCoordinator.swift:147`):
-  the output device's EQ and software volume are dropped, so on an HDMI output the app jumps to 100 %. The output
-  tap also stops excluding the app at once, so it may be heard twice **(verify)**. Let the caller pass drain
-  parameters, and keep excluding draining processes until teardown.
-- [ ] **S** A tap restart stops the old tap before starting the new one (`TapCoordinator.swift:139`): the app is
-  unmuted and plays unprocessed at full level for 50–300 ms. Mute the old processor, start the new tap, then stop
-  the old one. Apply per-app routes before the output route (dictionary order is random today).
-- [ ] **S** A failed tap start is retried on every `apply`, i.e. on every slider tick (`TapCoordinator.swift:69`,
-  `:116`). Destroying the half-built aggregate changes the device list, which triggers another reconcile, so it can
-  loop **(verify)**. Remember failures and back off until the route changes. Ignore device-list changes that only
-  touch VolumeEQ's own aggregates.
+- [x] **M** Removing a per-app route played the app with *neutral* parameters for 3 s (on an HDMI output it jumped
+  to 100 %), and the output tap stopped excluding it at once (heard twice: a device tap does see a process that
+  another tap mutes, measured 2026-12-08). Routes now carry `drainParameters` (the output device's chain), draining
+  processes stay excluded from output taps, and when the drain ends the output tap takes them back *before* the
+  app's tap stops.
+- [x] **S** A tap restart stopped the old tap before starting the new one (app heard unprocessed for 50–300 ms).
+  Now the old one is muted, the new one started, then the old one stopped. Per-app routes are applied before
+  output routes.
+- [x] **S** A failed tap start was retried on every `apply` (every slider tick). Now an identical route is retried
+  after 5 s, doubling up to 60 s; a changed route (other device) is tried at once.
+- [ ] **S** Ignore device-list changes that only add or remove VolumeEQ's own aggregates (they trigger a full
+  reconcile today; harmless now that failures back off).
 - [x] **S** Applying a built-in preset left auto preamp off after an AutoEq import or a manual preamp change, so
   "Bass Boost" ran into the soft clip. `apply(_:)` now turns automatic headroom on (the preset's preamp stays as the
   manual value).
@@ -126,8 +127,7 @@ first.
   clamp `elapsed`.
 - [ ] **S** For helpers resolved by enclosing bundle, `AudioApp.pid` is the helper's PID (`AudioApp.swift:86`).
   Use the owning app's PID.
-- [ ] **S** Stale tap errors: a failed route's error is never cleared after the route goes away
-  (`TapCoordinator.swift:96`).
+- [x] **S** Stale tap errors: a failed route's error was never cleared after the route went away.
 
 ## Phase 3 — Performance
 
@@ -159,9 +159,8 @@ first.
 - [ ] **L** Split the rest of `MixerModel` (849 lines) into `DeviceController` (devices, volume, listeners),
   `AppCatalog` (processes, grouping, recent activity, icons), `MeterService` (monitor taps, meter timer, spectra),
   `SilenceGuard` (watchdog, blocked keys) and `VolumeKeysController` (keys + HUD). `MixerModel` stays the façade.
-- [ ] **M** `TapCoordinator`: a `TapSession` protocol with an injected factory instead of constructing
-  `ProcessTap` (`TapCoordinator.swift:116`); move policy that is now split with `MixerModel` (exclusion lists,
-  drain parameters, retry/backoff, update order) into the coordinator.
+- [x] **M** `TapCoordinator`: a `TapSession` protocol with an injected factory; drain parameters, exclusion of
+  draining processes, retry/backoff and update order now live in the coordinator.
 - [ ] **M** `ProcessTap`: pure builders for the tap description and aggregate composition, a resource owner that
   tears down in order, a `@MainActor` lifecycle object with health callbacks; log the destroy calls' status codes.
 - [ ] **S** Concurrency: `ProcessTap` and `AudioPropertyListener` are `@unchecked Sendable` with unsynchronized
@@ -178,13 +177,13 @@ first.
   `FooterIconButton`, `SettingsPane.title`, `EqualizerTarget.title`; move user-facing strings out of the model
   (`MixerModel.silenceMessage`); `defaultLocalization` in the package.
 - [ ] **S** `EqualizerTarget` hashes the display name (`MixerModel.swift:9`); identity should be uid / bundle ID.
-- [ ] **S** Remove dead code: `TapCoordinator.hasSession`, `AudioDevice.availableSampleRates`,
+- [ ] **S** Remove dead code (`TapCoordinator.hasSession` done): `AudioDevice.availableSampleRates`,
   `setNominalSampleRate`, `manufacturer`, `AudioApp.isRecording`, `StatusItemController.isPanelOpen`; later
   `migrateLegacySystemEqualizer()`.
 
 ## Phase 5 — Tests
 
-`make test` runs 38 tests in 6 suites; the app package has none.
+`make test` runs 64 tests in 3 targets (DSP 45, taps 15, devices 4); the app package has none.
 
 - [ ] **M** A `VolumeEQCore` library target in the app package (the executable's `-sectcreate` flags make it hard
   to test directly), with Swift Testing suites for `PanelRequest` parsing, `PanelPlacement` (each edge, panel
@@ -192,8 +191,9 @@ first.
   payloads, one corrupt entry), `BuildInfo`, `LevelMeters`, `TapPlanner`. Add it to `make test`.
 - [ ] **M** `StereoBufferBridge`: interleaved / non-interleaved, input channel offset, mono tap and mono output,
   more than 2 output channels, > 4096 frames, NULL buffers, `writesOutput: false`.
-- [ ] **M** `TapCoordinator` diffing with a fake session: parameter-only → no restart, target change →
-  `updateTarget`, device/mode change → restart, cancelled removal, error clearing, failure backoff.
+- [x] **M** `TapCoordinator` diffing with a fake session (`TapCoordinatorTests`, 10 tests): parameter-only → no
+  restart, in-place target update, rejected update → restart, make-before-break, update order, drain, cancelled
+  removal, failure backoff and retry, error clearing.
 - [ ] **M** DSP: state continuity across updates, preamp smoothing, `setSampleRate`, the 64-filter cap, AutoEq
   edge cases, filter output vs `magnitude(at:)` for every type, a `--sanitize=thread` stress test. Fix weak tests
   (`stateProcessesImpulseResponse` uses passthrough coefficients; the Nyquist test only checks finiteness).

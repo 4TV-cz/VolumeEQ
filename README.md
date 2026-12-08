@@ -34,7 +34,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Area | State |
 | --- | --- |
 | Device layer (list, default device, volume, mute, balance, sample rate, change listeners) | ✅ verified against real hardware via `volumectl` |
-| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, soft limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 38 tests) |
+| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, soft limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 64 tests in 3 targets) |
 | Per-app process discovery and grouping (helpers, WebKit, background agents → owning app) | ✅ verified with `volumectl apps` |
 | **Output EQ per device** (device-scoped tap) | ✅ **verified end-to-end** with real audio (44.1 kHz interface, auto preamp, no clipping) |
 | Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; first end-to-end run pending ([TODO.md](TODO.md), phase 0) |
@@ -123,7 +123,8 @@ Design rules baked into the code:
   pre-allocated mailbox guarded by `os_unfair_lock_trylock` (see `AudioProcessor`).
 * **Declarative reconciliation.** UI changes only edit settings; `MixerModel.reconcileTaps()` recomputes the
   desired set of routes and `TapCoordinator.apply(_:)` diffs it against what is running: parameter-only changes
-  never touch the HAL, routing changes rebuild one tap, removals fade to neutral and are torn down after 3 s.
+  never touch the HAL, routing changes replace one tap (the new one starts before the old one stops), and a
+  removed route drains for 3 s with its output device's chain before it is torn down. Failed starts back off.
 * **No feedback loops.** The output-device tap excludes VolumeEQ's own process and every app that has its
   own tap; those apps apply their output device's chain (EQ, software volume) inside their own chain instead.
 * **Device-scoped, not global.** The output tap only captures audio headed to the default output device, so apps
@@ -206,7 +207,7 @@ Two quirks of a **Command-Line-Tools-only** setup (no Xcode), both already handl
 
 ```bash
 # 1. Build and test the engine
-make test                                   # 38 tests (Swift Testing)
+make test                                   # 64 tests (Swift Testing; DSP, devices, taps)
 
 # 2. Poke at the engine from the terminal (read-only commands)
 swift run --package-path VolumeEQKit volumectl devices
