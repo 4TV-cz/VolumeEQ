@@ -5,11 +5,11 @@ import SwiftUI
 
 private let panelLog = Logger(subsystem: "VolumeEQ", category: "panel")
 
-/// VolumeEQ's menu bar icon and its drop-down panel.
+/// VolumeEQ's menu bar icon and the menu bar panel that drops down from it.
 ///
 /// Replaces SwiftUI's `MenuBarExtra`, which always closes its panel when another window takes focus. This one closes
 /// on the usual triggers (click elsewhere, another app activates, another VolumeEQ window takes focus, Esc, clicking
-/// the icon), except that it can stay open while an equalizer editor is open (Settings → "Keep the menu panel open…").
+/// the icon), except that it can stay open while an EQ editor is open (Settings → "Keep the menu bar panel open…").
 @MainActor
 final class StatusItemController: NSObject {
     private let model: MixerModel
@@ -26,13 +26,16 @@ final class StatusItemController: NSObject {
 
     init(model: MixerModel) {
         self.model = model
+        // The same opaque dark background as the EQ editor, whatever the system appearance.
         let content = MenuBarContentView()
             .environment(model)
             .environment(layout)
-            .background(VisualEffectBackground(material: .popover))
+            .environment(\.colorScheme, .dark)
+            .background(StudioPalette.background)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(StudioPalette.border))
         panel = StatusPanel(rootView: content)
+        panel.appearance = NSAppearance(named: .darkAqua) // its menus, sliders and switches too
         super.init()
 
         if let button = statusItem.button {
@@ -196,7 +199,7 @@ final class StatusItemController: NSObject {
     }
 }
 
-/// Borderless, translucent panel that hangs from the menu bar and grows downwards as its content changes — or, opened
+/// Borderless dark panel (like the EQ editor) that hangs from the menu bar and grows downwards as its content changes — or, opened
 /// from a bar at the bottom of the screen, stands on it and grows upwards.
 final class StatusPanel: NSPanel {
     /// The corner that stays put while the content grows or shrinks.
@@ -252,22 +255,5 @@ final class StatusPanel: NSPanel {
         }
         super.setFrame(frame, display: flag)
         invalidateShadow()
-    }
-}
-
-/// AppKit vibrancy behind SwiftUI content.
-struct VisualEffectBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = material
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.material = material
     }
 }

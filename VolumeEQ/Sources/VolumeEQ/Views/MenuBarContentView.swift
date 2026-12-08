@@ -2,7 +2,7 @@ import AudioDevices
 import AudioTaps
 import SwiftUI
 
-/// The panel shown from the menu bar icon.
+/// The menu bar panel: what drops down from the menu bar icon (docs/screens.md).
 struct MenuBarContentView: View {
     @Environment(MixerModel.self) private var model
 
@@ -154,14 +154,10 @@ struct OutputEqualizerRow: View {
                         model.setEqualizer(updated, for: target)
                     }
                 )) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Output EQ")
-                        Text(device.name)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    // The device's name is already in the output picker right above.
+                    Text("Output EQ")
                 }
+                .help("Equalizer for everything played on \(device.name)")
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 Spacer(minLength: 8)
