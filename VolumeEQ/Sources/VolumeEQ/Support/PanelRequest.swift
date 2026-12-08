@@ -1,0 +1,81 @@
+import AppKit
+
+/// A request from another app to show VolumeEQ's panel: the `volumeeq://panel` URL.
+///
+///     volumeeq://panel                                     toggle the panel under the menu bar icon
+///     volumeeq://panel?rect=1800,8,126,44&edge=bottom      toggle it beside that rectangle (a dock / bar button)
+///
+/// `rect` is `x,y,width,height` in AppKit screen coordinates (points, origin at the bottom-left of the main
+/// screen) — what `NSWindow.convertToScreen` gives. `edge` is the screen edge the caller sits on (`top`, `bottom`,
+/// `left`, `right`): the panel opens away from it — above a bottom bar, beside a left / right one. Without `edge`
+/// it's the screen edge nearest to `rect`. Any app can send it (`open "volumeeq://panel"`); VolumeEQ starts if
+/// it isn't running.
+struct PanelRequest: Equatable {
+    enum Edge: String { case top, bottom, left, right }
+
+    var rect: NSRect?
+    var edge: Edge?
+
+    init(rect: NSRect? = nil, edge: Edge? = nil) {
+        self.rect = rect
+        self.edge = edge
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == "volumeeq",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        // volumeeq://panel (host) or volumeeq:panel (path).
+        let target = (components.host?.isEmpty == false ? components.host : components.path)?.lowercased()
+        guard target == "panel" else { return nil }
+        let items = components.queryItems ?? []
+        if let raw = items.first(where: { $0.name == "rect" })?.value {
+            let numbers = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if numbers.count == 4, numbers[2] > 0, numbers[3] > 0 {
+                rect = NSRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+            }
+        }
+        edge = items.first(where: { $0.name == "edge" })?.value.flatMap { Edge(rawValue: $0.lowercased()) }
+    }
+
+    /// The edge the caller sits on: as given, else the screen edge nearest to `rect` in `screen`.
+    func resolvedEdge(in screen: NSRect) -> Edge {
+        if let edge { return edge }
+        guard let rect else { return .top }
+        let distances: [(Edge, CGFloat)] = [
+            (.bottom, rect.minY - screen.minY), (.top, screen.maxY - rect.maxY),
+            (.left, rect.minX - screen.minX), (.right, screen.maxX - rect.maxX),
+        ]
+        return distances.min { $0.1 < $1.1 }!.0
+    }
+}
+
+enum PanelPlacement {
+    static let screenMargin: CGFloat = 8
+
+    /// Where a panel of `size` goes beside `rect` (a button on the `edge` side of the screen), kept inside
+    /// `visible`: above it for a bottom edge (growing upwards), under it for a top edge (growing downwards), next to
+    /// it for a left / right edge (top edge fixed, centred on the button where there's room).
+    static func anchor(for size: NSSize, beside rect: NSRect, edge: PanelRequest.Edge, in visible: NSRect,
+                       gap: CGFloat) -> StatusPanel.Anchor {
+        let m = screenMargin
+        func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat { hi < lo ? lo : min(max(v, lo), hi) }
+        switch edge {
+        case .bottom, .top:
+            let x = clamp(rect.midX - size.width / 2, visible.minX + m, visible.maxX - size.width - m)
+            return edge == .bottom ? .bottomLeft(NSPoint(x: x, y: rect.maxY + gap))
+                : .topLeft(NSPoint(x: x, y: rect.minY - gap))
+        case .left, .right:
+            let x = edge == .left ? rect.maxX + gap : rect.minX - gap - size.width
+            let top = clamp(rect.midY + size.height / 2, visible.minY + m + size.height, visible.maxY - m)
+            return .topLeft(NSPoint(x: x, y: top))
+        }
+    }
+
+    /// The screen showing `rect` (most of it), else the main screen.
+    static func screen(for rect: NSRect) -> NSScreen? {
+        NSScreen.screens.max { a, b in
+            a.frame.intersection(rect).width * a.frame.intersection(rect).height
+                < b.frame.intersection(rect).width * b.frame.intersection(rect).height
+        }.flatMap { $0.frame.intersects(rect) ? $0 : nil } ?? NSScreen.main
+    }
+}

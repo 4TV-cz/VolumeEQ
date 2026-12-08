@@ -17,6 +17,9 @@ final class StatusItemController: NSObject {
     private let panel: StatusPanel
     private var globalClickMonitor: Any?
     private var observers: [NSObjectProtocol] = []
+    /// The last click outside the panel that closed it: a click on another app's button that sends
+    /// `volumeeq://panel` closes the panel first, and then the request must not open it again (a toggle).
+    private var lastOutsideClose: (time: Date, location: NSPoint)?
 
     init(model: MixerModel) {
         self.model = model
@@ -67,24 +70,49 @@ final class StatusItemController: NSObject {
         if panel.isVisible { closePanel() } else { openPanel() }
     }
 
+    /// Opens the panel under the menu bar icon.
     func openPanel() {
         guard let button = statusItem.button, let buttonWindow = button.window else { return }
         let buttonFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let screenFrame = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        show(beside: buttonFrame, edge: .top, screen: buttonWindow.screen ?? NSScreen.main, gap: 5)
+        button.highlight(true)
+    }
+
+    /// A `volumeeq://panel` request: toggles the panel, beside the caller's button when it says where that is.
+    func handle(_ request: PanelRequest) {
+        if panel.isVisible {
+            closePanel()
+            return
+        }
+        guard let rect = request.rect else {
+            openPanel()
+            return
+        }
+        // The click on the caller's button already closed the panel (the global click monitor saw it first).
+        if let close = lastOutsideClose, Date().timeIntervalSince(close.time) < 1,
+           rect.insetBy(dx: -2, dy: -2).contains(close.location) {
+            lastOutsideClose = nil
+            panelLog.debug("Panel request from the click that just closed it: staying closed")
+            return
+        }
+        let screen = PanelPlacement.screen(for: rect)
+        let edge = request.resolvedEdge(in: screen?.frame ?? rect)
+        show(beside: rect, edge: edge, screen: screen, gap: 6)
+    }
+
+    private func show(beside rect: NSRect, edge: PanelRequest.Edge, screen: NSScreen?, gap: CGFloat) {
         // Size to the SwiftUI content before positioning (on first open AppKit hasn't measured it yet).
         if let content = panel.contentViewController?.view {
             let fitting = content.fittingSize
             if fitting.width > 0, fitting.height > 0 { panel.setContentSize(fitting) }
         }
-        let width = panel.frame.width
-        let x = min(max(buttonFrame.midX - width / 2, screenFrame.minX + 8), screenFrame.maxX - width - 8)
-        panel.anchorTopLeft(NSPoint(x: x, y: buttonFrame.minY - 5))
-
+        let visible = screen?.visibleFrame ?? rect
+        panel.anchor(PanelPlacement.anchor(for: panel.frame.size, beside: rect, edge: edge, in: visible, gap: gap))
+        lastOutsideClose = nil
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
-        button.highlight(true)
         startWatchingForDismissal()
-        panelLog.debug("Panel opened (keep open while editing: \(self.model.keepsPanelOpenWhileEditing))")
+        panelLog.debug("Panel opened from the \(edge.rawValue, privacy: .public) edge (keep open while editing: \(self.model.keepsPanelOpenWhileEditing))")
     }
 
     func closePanel() {
@@ -107,6 +135,7 @@ final class StatusItemController: NSObject {
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.shouldStayOpen() else { return }
+                self.lastOutsideClose = (Date(), NSEvent.mouseLocation)
                 self.closePanel()
             }
         }
@@ -140,10 +169,17 @@ final class StatusItemController: NSObject {
     }
 }
 
-/// Borderless, translucent panel that hangs from the menu bar and grows downwards as its content changes.
+/// Borderless, translucent panel that hangs from the menu bar and grows downwards as its content changes — or, opened
+/// from a bar at the bottom of the screen, stands on it and grows upwards.
 final class StatusPanel: NSPanel {
+    /// The corner that stays put while the content grows or shrinks.
+    enum Anchor: Equatable {
+        case topLeft(NSPoint)
+        case bottomLeft(NSPoint)
+    }
+
     var onEscape: (() -> Void)?
-    private var anchoredTopLeft: NSPoint?
+    private var anchored: Anchor?
 
     init<Content: View>(rootView: Content) {
         super.init(contentRect: .zero, styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
@@ -167,16 +203,18 @@ final class StatusPanel: NSPanel {
         onEscape?()
     }
 
-    func anchorTopLeft(_ point: NSPoint) {
-        anchoredTopLeft = point
-        setFrameTopLeftPoint(point)
+    func anchor(_ anchor: Anchor) {
+        anchored = anchor
+        setFrame(frame, display: false)
     }
 
-    /// Keep the top edge under the menu bar when the content grows or shrinks.
+    /// Keep the anchored corner in place when the content grows or shrinks.
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         var frame = frameRect
-        if let anchor = anchoredTopLeft {
-            frame.origin = NSPoint(x: anchor.x, y: anchor.y - frame.height)
+        switch anchored {
+        case .topLeft(let p): frame.origin = NSPoint(x: p.x, y: p.y - frame.height)
+        case .bottomLeft(let p): frame.origin = p
+        case nil: break
         }
         super.setFrame(frame, display: flag)
         invalidateShadow()

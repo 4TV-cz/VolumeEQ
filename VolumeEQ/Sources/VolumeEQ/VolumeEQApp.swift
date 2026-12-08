@@ -22,6 +22,8 @@ enum VolumeEQMain {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: MixerModel?
     private var statusItem: StatusItemController?
+    /// A `volumeeq://panel` request that launched the app, handled once the panel exists.
+    private var pendingPanelRequest: PanelRequest?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Exit before touching any audio if another VolumeEQ is already running: it owns the taps.
@@ -40,6 +42,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
         self.model = model
         statusItem = StatusItemController(model: model)
+        if let request = pendingPanelRequest {
+            pendingPanelRequest = nil
+            statusItem?.handle(request)
+        }
+    }
+
+    /// `volumeeq://panel[?rect=x,y,w,h&edge=bottom]` from another app (a dock or bar button): toggles the panel there.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let request = PanelRequest(url: url) else {
+                Logger(subsystem: "VolumeEQ", category: "app").notice("Ignoring URL \(url.absoluteString, privacy: .public)")
+                continue
+            }
+            if let statusItem { statusItem.handle(request) } else { pendingPanelRequest = request }
+        }
     }
 
     /// Never shown (menu bar app), but provides the standard shortcuts in VolumeEQ's windows:
