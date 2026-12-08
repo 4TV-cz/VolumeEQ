@@ -8,7 +8,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 
 > **How it works in one sentence:** for every app you adjust, VolumeEQ creates a Core Audio *process tap*
 > (macOS 14.2+) that mutes the app at the source, pulls its audio into a private aggregate device, runs it
-> through our DSP chain (gain → EQ → balance → limiter) and plays it on the output device you picked.
+> through our DSP chain (preamp → EQ → volume/balance → limiter) and plays it on the output device you picked.
 
 ---
 
@@ -20,11 +20,12 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 4. [Repository layout](#repository-layout)
 5. [Requirements](#requirements)
 6. [Quick start](#quick-start)
-7. [Integration guide — step by step](#integration-guide)
-8. [Distribution](#distribution)
-9. [Troubleshooting](#troubleshooting)
-10. [Roadmap](#roadmap)
-11. [References](#references)
+7. [Implementation notes](#implementation-notes)
+8. [Opening the panel from other apps](#opening-the-panel-from-other-apps)
+9. [Distribution](#distribution)
+10. [Troubleshooting](#troubleshooting)
+11. [Plan](#plan) → [TODO.md](TODO.md)
+12. [References](#references)
 
 ---
 
@@ -33,14 +34,17 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Area | State |
 | --- | --- |
 | Device layer (list, default device, volume, mute, balance, sample rate, change listeners) | ✅ verified against real hardware via `volumectl` |
-| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, soft limiter, meters) | ✅ 34 unit tests |
+| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, soft limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 38 tests) |
 | Per-app process discovery and grouping (helpers, WebKit, background agents → owning app) | ✅ verified with `volumectl apps` |
 | **Output EQ per device** (device-scoped tap) | ✅ **verified end-to-end** with real audio (44.1 kHz interface, auto preamp, no clipping) |
-| Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; **first end-to-end run pending** ([Step 5](#step-5--per-app-audio-pipeline-process-taps)) |
+| Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; first end-to-end run pending ([TODO.md](TODO.md), phase 0) |
 | Software volume + volume keys for outputs without volume control | 🟡 implemented; needs a run with an HDMI/DisplayPort output |
 | Silence watchdog, sample-rate tracking, sleep/wake & coreaudiod-restart recovery | ✅ implemented (watchdog logic unit-tested) |
-| Menu bar UI, meters, EQ editor, custom presets, settings, persistence, launch at login | ✅ app builds, bundles, launches |
-| Everything in the [Roadmap](#roadmap) | ⏳ planned |
+| Menu bar panel, stereo meters, EQ editor with live band meters, presets, persistence | ✅ |
+| Settings window (General, Permissions, About with build number and release date), launch at login, single instance | ✅ |
+| `volumeeq://panel` URL for other apps | ✅ |
+| `make release` / `make install` (zip, DMG, checksums, locally signed) | ✅ notarization not yet |
+| Known bugs, refactoring and planned features | ⏳ [TODO.md](TODO.md) |
 
 ---
 
@@ -55,21 +59,17 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | System-wide EQ | **Output EQ per device**: device-scoped tap excluding own process and per-app-tapped apps | `CATapDescription(excludingProcesses:deviceUID:stream:)` + `isMixdown` | ✅ |
 | Output / input device switching, volume, mute | HAL default-device + volume properties | `kAudioHardwarePropertyDefault*Device`, `VirtualMainVolume` | ✅ |
 | Balance (device & per-app) | `VirtualMainBalance` / DSP balance | HAL / `AudioProcessor` | ✅ / 🟡 |
-| Sample rate per device | `kAudioDevicePropertyNominalSampleRate` | HAL | ✅ API, ⏳ UI |
+| Sample rate per device | `kAudioDevicePropertyNominalSampleRate` | HAL | ✅ API (no UI) |
 | Activity indicator / recent-noise list | `kAudioProcessPropertyIsRunningOutput` + 60 s retention | HAL | ✅ |
-| Level meters | Stereo L/R segmented meters (green < −20, yellow < −6, red ≤ 0 dBFS; 30 Hz, 20 dB/s release): `AudioProcessor.consumeMeters()` → `LevelMeters` → `StereoLevelMeter` | — | ✅ (output + adjusted apps) |
-| Audio Unit effects per app / system | Host AUv3 in the IOProc | `AVAudioUnitComponentManager`, `AUAudioUnit` | ⏳ |
-| Headphone EQ | Import AutoEq `ParametricEQ.txt` profiles (any number of PK/LS/HS/LP/HP bands) as a device or app EQ | `AutoEqImport` | ✅ |
+| Level meters | Stereo L/R segmented meters (green < −20, yellow < −6, red ≤ 0 dBFS; 30 Hz, 20 dB/s release): `AudioProcessor.consumeMeters()` → `LevelMeters` → `StereoLevelMeter`; listen-only taps meter apps VolumeEQ doesn't process; live per-band meters in the EQ editor | — | ✅ |
+| Headphone EQ | Import AutoEq `ParametricEQ.txt` profiles (PK/LS/HS/LP/HP bands, up to 64 filters per chain) as a device or app EQ | `AutoEqImport` | ✅ |
 | EQ presets: custom | Save / apply / delete your own presets (any band layout) | `CustomPreset` | ✅ |
 | Clipping protection | Automatic preamp = −(largest boost of the curve); soft limiter as a last resort | `EqualizerSettings.effectivePreamp` | ✅ |
-| Output groups / multi-output | Stacked aggregate device with drift compensation | `kAudioAggregateDeviceIsStackedKey` | ⏳ |
-| AirPlay per app | Route tap to AirPlay HAL device | HAL | ⏳ (research) |
-| Keyboard shortcuts | Global hotkeys | Carbon `RegisterEventHotKey` / KeyboardShortcuts pkg | ⏳ |
 | Volume keys for HDMI/DisplayPort ("super volume keys") | Software volume in the device tap + media-key `CGEventTap` + on-screen HUD | `VolumeKeyMonitor`, Accessibility | 🟡 |
-| Shortcuts app actions | App Intents | `AppIntent`, `AppShortcutsProvider` | ⏳ |
-| Quick configs / profiles | Snapshot of all settings, keyed by device/location | `SettingsStore` | ⏳ |
-| Per-device max volume, nicknames, icons, preferred order | Per-device-UID settings + listeners | HAL | ⏳ |
 | Launch at login | `SMAppService.mainApp` | ServiceManagement | ✅ |
+
+Planned SoundSource-style features (Audio Devices settings, hotkeys, Quick Configs, Audio Units, output groups,
+AirPlay…) are in [TODO.md](TODO.md), phase 8.
 
 ---
 
@@ -77,7 +77,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 
 ```
 ┌──────────────────────────── VolumeEQ.app (SwiftUI, LSUIElement) ────────────────────────────┐
-│  MenuBarExtra ─ MenuBarContentView ─ AppRowView ─ EqualizerView ─ SettingsView              │
+│  Status panel ─ MenuBarContentView ─ AppRowView ─ EqualizerView ─ SettingsView              │
 │        │                                                                                    │
 │        ▼                                                                                    │
 │  MixerModel (@MainActor @Observable) — single source of truth                               │
@@ -147,16 +147,20 @@ only. A HAL plug-in remains an option if pre-14.2 support is ever needed.
 ```
 volume/
 ├── README.md
-├── Makefile                      make build | test | cli | app | run | xcodeproj | clean
-├── scripts/bundle-app.sh         SwiftPM build → signed build/VolumeEQ.app (no Xcode needed)
-│                                 (signs with the shared identity from ../_cert)
+├── TODO.md                       the plan: known bugs, refactoring, tests, tooling, features
+├── Makefile                      make build | test | cli | app | run | release | install | signing-cert | xcodeproj | clean
+├── scripts/
+│   ├── bundle-app.sh             SwiftPM build → signed build/VolumeEQ.app (no Xcode needed); stamps the build
+│   │                             number and release date; signs with the shared identity from ../_cert
+│   ├── release.sh                tests → release/VolumeEQ-<version>.zip, .dmg, SHA256SUMS.txt
+│   └── install-app.sh            build/VolumeEQ.app → /Applications, quits the old copy, relaunches
 │
 ├── VolumeEQKit/                  ── Project 1: engine (Swift package)
 │   ├── Package.swift
 │   ├── Sources/
 │   │   ├── AudioDevices/         HAL wrappers: AudioObject, AudioDevice, AudioSystem, listeners, errors
 │   │   ├── AudioDSP/             Biquad, EqualizerSettings (auto preamp), EqualizerPreset, AutoEqImport,
-│   │   │                         AudioProcessor (+ meters), Decibels
+│   │   │                         AudioProcessor (+ meters), BandAnalyzer, Decibels
 │   │   ├── AudioTaps/            AudioProcess, AudioApp(+Resolver), ProcessTap, StereoBufferBridge,
 │   │   │                         TapCoordinator, SilenceWatchdog, AudioCapturePermission
 │   │   └── volumectl/            CLI to drive the engine without the UI
@@ -167,12 +171,15 @@ volume/
     ├── project.yml               XcodeGen spec → VolumeEQ.xcodeproj (Xcode)
     ├── Resources/                Info.plist (NSAudioCaptureUsageDescription, LSUIElement), entitlements
     └── Sources/VolumeEQ/
-        ├── VolumeEQApp.swift     @main, MenuBarExtra
+        ├── VolumeEQApp.swift     @main (AppKit), main menu, volumeeq:// URLs
         ├── Model/                MixerModel, AppAudioSettings (+ OutputDeviceSettings, CustomPreset,
         │                         SettingsStore), LevelMeters
-        ├── Views/                MenuBarContentView, AppRowView, EqualizerView, VerticalSlider,
-        │                         ResponseCurveView, SettingsView
-        └── Support/              WindowPresenter, VolumeKeyMonitor (CGEventTap), VolumeHUD
+        ├── Views/                MenuBarContentView, AppRowView, EqualizerView, EqualizerPresetMenu, PanelMenu,
+        │                         StereoLevelMeter, VerticalLevelMeter, VerticalSlider, ResponseCurveView,
+        │                         Settings/ (sidebar: General, Permissions, About)
+        └── Support/              StatusItemController (status item + panel), PanelRequest, WindowPresenter,
+                                  WindowVisibilityReader, SingleInstanceLock, VolumeKeyMonitor (CGEventTap),
+                                  VolumeHUD, LoginItemController, BuildInfo
 ```
 
 ---
@@ -199,7 +206,7 @@ Two quirks of a **Command-Line-Tools-only** setup (no Xcode), both already handl
 
 ```bash
 # 1. Build and test the engine
-make test                                   # 43 tests (Swift Testing)
+make test                                   # 38 tests (Swift Testing)
 
 # 2. Poke at the engine from the terminal (read-only commands)
 swift run --package-path VolumeEQKit volumectl devices
@@ -207,7 +214,12 @@ swift run --package-path VolumeEQKit volumectl apps
 swift run --package-path VolumeEQKit volumectl eq "Bass Boost"
 
 # 3. Build, sign and launch the menu bar app
-make run                                    # → build/VolumeEQ.app (ad-hoc signed)
+make run                                    # → build/VolumeEQ.app (signed with ../_cert identity)
+
+# 4. Release and install
+make release                                # tests + release/VolumeEQ-<version>.zip, .dmg, SHA256SUMS.txt
+make install                                # → /Applications/VolumeEQ.app, quits the old copy and launches it
+# or both at once: scripts/release.sh --install   (VERSION=0.2.0 scripts/release.sh bumps the version)
 ```
 
 ### Working in Xcode instead
@@ -225,168 +237,87 @@ run its tests.
 ### Make it yours
 
 1. Rename: replace `VolumeEQ` / `com.example.VolumeEQ` in `VolumeEQ/Resources/Info.plist`,
-   `VolumeEQ/project.yml` and `scripts/bundle-app.sh` (and `AudioSystem.internalDeviceUIDPrefix`).
+   `VolumeEQ/project.yml` and the `Makefile` (and `AudioSystem.internalDeviceUIDPrefix`).
 2. Signing: `make app` signs with the shared local identity from `../_cert` (see `../_cert/README.md`), so
    permissions survive rebuilds. `SIGN_IDENTITY=- make app` forces ad-hoc; `make signing-cert` checks the identity.
 
 ---
 
-## Integration guide
+## Implementation notes
 
-Work through these steps in order. Each step says what to integrate, which APIs are involved, where the code
-lives and how to verify it before moving on.
+What isn't obvious from the code. The [Architecture](#architecture) section has the big picture.
 
-### Step 1 — Device layer (Core Audio HAL)
+**Devices** (`AudioDevices`)
+* Volume uses the *virtual main* selectors (`kAudioHardwareServiceDeviceProperty_VirtualMainVolume` / `…Balance`)
+  through the normal `AudioObject*` API (the old `AudioHardwareService*` functions are deprecated), then the
+  main-element and per-channel `VolumeScalar`.
+* HDMI/DisplayPort and some USB outputs have no volume control. VolumeEQ applies a software volume in the output tap
+  instead, and with *Settings → General → Volume keys* (Accessibility permission) it takes over the volume keys only
+  while such a device is the default output (1/16 steps, Shift-Option 1/64), with its own HUD.
+* VolumeEQ's private aggregate devices appear in its own device list; `AudioSystem.internalDeviceUIDPrefix` hides them.
 
-**Goal:** list devices, read/set default output & input, read/set volume, mute, balance, sample rate, and get
-notified about changes.
+**Permission** ("System Audio Recording")
+* Needs `NSAudioCaptureUsageDescription`; macOS asks the first time a tap is created (*Privacy & Security → Screen &
+  System Audio Recording → System Audio Recording Only*). There is no public status API: `AudioCapturePermission`
+  uses the `TCCAccessPreflight` SPI and reports `.unknown` without it. No taps are created while it is `.denied`,
+  because a muted-when-tapped app would go silent.
+* The grant is tied to the code signature, so `bundle-app.sh` signs with the shared identity from `../_cert`
+  (ad-hoc builds lose it on every rebuild). `volumectl` asks on behalf of your terminal app.
 
-* **APIs:** `AudioObjectGetPropertyData` / `SetPropertyData` / `AddPropertyListenerBlock`,
-  `kAudioHardwarePropertyDevices`, `kAudioHardwarePropertyDefaultOutputDevice`,
-  `kAudioHardwarePropertyDefaultInputDevice`, `kAudioHardwarePropertyDefaultSystemOutputDevice`,
-  `kAudioDevicePropertyStreamConfiguration`, `kAudioDevicePropertyVolumeScalar`, `kAudioDevicePropertyMute`,
-  `kAudioDevicePropertyNominalSampleRate`, and the *virtual main* selectors
-  `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` / `…VirtualMainBalance`.
-* **Code:** `VolumeEQKit/Sources/AudioDevices/`.
-* **Gotchas:**
-  * Use `VirtualMainVolume` first. It is what the Sound menu and volume keys drive, and it keeps channel
-    balance. The old `AudioHardwareService*` functions are deprecated; the HAL now answers these selectors through
-    the normal `AudioObject*` API. Fall back to main-element, then per-channel `VolumeScalar`.
-  * Many devices (HDMI, DisplayPort, some USB interfaces) have **no** hardware volume. The UI disables the slider.
-    Software volume for those is a roadmap item.
-  * Hide this app's own private aggregate devices from pickers (`AudioSystem.internalDeviceUIDPrefix`).
-* **Verify:** `volumectl devices`, `volumectl volume output`, `volumectl volume output 40`, `volumectl mute output toggle`,
-  `volumectl default output <UID>`.
+**Finding apps** (`AudioAppResolver`)
+* Browsers and Electron apps play from helper processes, Safari through `com.apple.WebKit.GPU`. Each process is
+  attributed to an owner: a regular app → the *responsible* PID (`responsibility_get_pid_responsible_for_pid` SPI)
+  → a bundle-ID prefix (`com.google.Chrome.helper` → `com.google.Chrome`) → the enclosing `.app` bundle → the
+  process's own bundle.
+* Apps stay listed for 60 s after `kAudioProcessPropertyIsRunningOutput` goes false.
 
-### Step 2 — DSP engine
+**Tap pipeline** (`ProcessTap`, `StereoBufferBridge`, `TapCoordinator`)
+* `CATapDescription(stereoMixdownOfProcesses:)`, private, `muteBehavior = .mutedWhenTapped` (`.unmuted` for the
+  listen-only meter taps) → private aggregate device (main sub-device = the output, tap list with drift
+  compensation, tap auto-start) → `AudioDeviceCreateIOProcIDWithBlock` with a nil queue, so the block runs on the
+  HAL I/O thread.
+* In the aggregate's input, the tap's channels come after the output device's own input channels.
+* Teardown order: `AudioDeviceStop` → `AudioDeviceDestroyIOProcID` → `AudioHardwareDestroyAggregateDevice` →
+  `AudioHardwareDestroyProcessTap`.
+* When an app spawns or loses helper processes, the tap is updated in place through `kAudioTapPropertyDescription`;
+  a rebuild is the fallback. Changing an app's output device rebuilds its tap.
+* Output EQ per device: `CATapDescription(excludingProcesses:deviceUID:stream:)` with `isMixdown`, excluding
+  VolumeEQ itself and every app with its own tap. Per-app chains append their output device's chain (EQ, software
+  volume), so each app is processed exactly once.
 
-**Goal:** a real-time-safe stereo chain: preamp → N biquads → smoothed gain/balance → soft limiter.
+**Real time** (`AudioProcessor`, `BandAnalyzer`): nothing on the I/O thread allocates, logs, blocks or calls into
+the Objective-C/Swift runtime. Parameters arrive through a preallocated mailbox guarded by `os_unfair_lock_trylock`.
 
-* **Code:** `VolumeEQKit/Sources/AudioDSP/`.
-  * `BiquadCoefficients`: RBJ Audio-EQ-Cookbook peaking, low/high shelf, low/high pass, plus
-    `magnitude(at:)` for drawing curves.
-  * `EqualizerSettings`: 10-band graphic layout (32 Hz … 16 kHz, Q ≈ 1.41, ±12 dB), preamp, `responseDB(at:)`.
-  * `EqualizerPreset`: built-in presets.
-  * `AudioProcessor`: the chain. Control thread calls `update(_:)`; the I/O thread calls `process(left:right:frameCount:)`.
-* **Rules for anything that runs in `process`:** no allocation, no locks other than `trylock`, no Objective-C/Swift
-  runtime calls (no `print`, no array appends, no class allocation), no I/O.
-* **Verify:** `make test`; `volumectl eq "Vocal Booster" 44100`.
-
-### Step 3 — Permission ("System Audio Recording")
-
-**Goal:** the app is allowed to tap other apps' audio.
-
-* `Info.plist` must contain **`NSAudioCaptureUsageDescription`** (already in `VolumeEQ/Resources/Info.plist`).
-* The system prompt appears the first time a tap is created. Users manage it in *System Settings → Privacy &
-  Security → Screen & System Audio Recording → System Audio Recording Only*.
-* There is no public API to query the status. `AudioCapturePermission` uses the TCC framework's `TCCAccessPreflight`
-  SPI via `dlopen` and reports `.unknown` if it is unavailable. `MixerModel` **refuses to create taps while the status is
-  `.denied`**, because a muted-when-tapped app would otherwise go silent.
-* The grant is tied to the **code signature**. With ad-hoc signing every rebuild looks like a new app. `bundle-app.sh`
-  therefore signs with the shared identity from `../_cert/signing-cert.sh identity` (one self-signed certificate for
-  all local apps; each app still has its own permissions).
-* Reset during testing: `tccutil reset AudioCapture com.example.VolumeEQ`.
-* For CLI experiments the permission is requested on behalf of your **terminal app** (Terminal, iTerm, …).
-
-### Step 4 — Discover audio apps
-
-**Goal:** know which apps are producing audio and which process objects belong to each.
-
-* **APIs (macOS 14+):** `kAudioHardwarePropertyProcessObjectList`, `kAudioProcessPropertyPID`,
-  `kAudioProcessPropertyBundleID`, `kAudioProcessPropertyIsRunningOutput`,
-  `kAudioHardwarePropertyTranslatePIDToProcessObject`.
-* **Grouping** (`AudioAppResolver`): browsers and Electron apps play from helper processes, and Safari plays through
-  `com.apple.WebKit.GPU`. Each process is attributed to an owning app by:
-  1. the process itself being a regular app,
-  2. the *responsible* PID (`responsibility_get_pid_responsible_for_pid`, private SPI looked up with `dlsym`),
-  3. a bundle-ID prefix match (`com.google.Chrome.helper` → `com.google.Chrome`),
-  4. the process's own bundle.
-* **Code:** `AudioTaps/AudioProcess.swift`, `AudioTaps/AudioApp.swift`. `MixerModel` listens to the process list and
-  to each process's `IsRunningOutput`, and keeps apps listed for 60 s after they go quiet.
-* **Verify:** play something in Music, a browser tab and a Chrome/Electron app, then run `volumectl apps`.
-
-### Step 5 — Per-app audio pipeline (process taps)
-
-**Goal:** capture one app, process it, play it back, with the original muted.
-
-1. Build a `CATapDescription(stereoMixdownOfProcesses: processObjectIDs)` with `uuid`, `isPrivate = true` and
-   `muteBehavior = .mutedWhenTapped`, then call `AudioHardwareCreateProcessTap`.
-2. Create a **private aggregate device** with `AudioHardwareCreateAggregateDevice`:
-   main sub-device = target output UID, `kAudioAggregateDeviceTapListKey = [[uid: tap UUID, drift: true]]`,
-   `kAudioAggregateDeviceTapAutoStartKey = true`.
-3. Read the aggregate's nominal sample rate and recompute coefficients (`processor.setSampleRate`).
-4. `AudioDeviceCreateIOProcIDWithBlock(…, queue: nil, …)` (nil means the block runs directly on the HAL real-time
-   thread), then `AudioDeviceStart`.
-5. In the IOProc (`StereoBufferBridge`): the tap's channels come **after** the output device's own input channels
-   (matters for audio interfaces that also have inputs). Read them into stereo scratch
-   buffers, run `AudioProcessor`, then write L/R to the first two output channels (mono devices get L+R, extra
-   channels get silence).
-6. Teardown in reverse order: `AudioDeviceStop` → `AudioDeviceDestroyIOProcID` → `AudioHardwareDestroyAggregateDevice`
-   → `AudioHardwareDestroyProcessTap`.
-7. When an app spawns or loses helper processes, update the tap in place by setting `kAudioTapPropertyDescription`
-   (`ProcessTap.updateTarget`); fall back to a rebuild.
-
-* **Code:** `AudioTaps/ProcessTap.swift`, `AudioTaps/StereoBufferBridge.swift`, `AudioTaps/TapCoordinator.swift`.
-* **Verify (first end-to-end run, do this next):**
-  ```bash
-  swift run --package-path VolumeEQKit volumectl apps                     # find a playing app's bundle ID
-  swift run --package-path VolumeEQKit volumectl tap com.spotify.client --volume 30
-  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --eq "Bass Boost"
-  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --device <other output UID>
-  ```
-  Expected: the volume/EQ change is audible, a peak meter prints every second, and Ctrl-C restores normal playback.
-  If the meter reports silence, grant your terminal app System Audio Recording permission.
-
-### Step 6 — Routing, output EQ and software volume
-
-* **Per-app routing:** the aggregate's main sub-device is the chosen output. Changing it rebuilds the tap
-  (`TapCoordinator` compares `outputDeviceUID`). If the chosen device disappears, `MixerModel` falls back to the
-  default output.
-* **Output EQ per device:** each output device has its own `OutputDeviceSettings` (EQ, software volume), stored by
-  device UID, so switching from speakers to headphones switches the EQ too. One route keyed
-  `TapCoordinator.systemKey` uses `CATapDescription(excludingProcesses: [own process] + per-app-tapped processes,
-  deviceUID: defaultOutput, stream: 0)` with `isMixdown = true`, so it only captures audio going to that device
-  (falls back to a global tap if the HAL rejects it). Per-app chains append their output device's chain themselves,
-  so every app is processed exactly once.
-* **Software volume:** for devices with no volume control (`canSetVolume == false`, typical for HDMI/DisplayPort
-  monitors) the output slider drives a gain stage in the device tap. With *Settings → Volume Keys* on (Accessibility
-  permission), `VolumeKeyMonitor` swallows the volume/mute keys **only while such a device is the default output**,
-  adjusts in 1/16 steps (Shift-Option: 1/64) and shows `VolumeHUD`. Other devices stay with macOS.
-* **Verify:** enable the output EQ with an extreme preset (for example *Treble Reducer*) while two apps play, then
-  give one of them its own volume. Both should stay equalized, neither doubled. Switch the default output to the
-  monitor and press the volume keys.
-
-### Step 7 — UI and state
-
-* Menu bar panel (`StatusItemController`: an `NSStatusItem` plus a borderless, translucent `NSPanel` hosting SwiftUI):
-  output/input pickers and sliders, output EQ with preset dropdown, per-app rows (mute, 0–200 % slider with a snap at
-  100 %, expandable output picker, balance, EQ toggle, reset), stereo meters. It replaces SwiftUI's `MenuBarExtra`,
-  which always closes when another window takes focus: *Settings → Keep the menu panel open while an equalizer editor
-  is open* (default on) keeps it up next to the EQ editor. The app uses a plain AppKit entry point (`VolumeEQMain`),
-  because SwiftUI's `App` lifecycle would open a placeholder window at launch.
-* EQ editor and Settings open as AppKit-managed windows (`WindowPresenter`), so this `LSUIElement` app controls
-  activation itself.
-* Persistence: `SettingsStore` (UserDefaults, JSON). Per-app settings are keyed by bundle ID and only stored when they
-  differ from defaults.
-* **Verify:** `make run`, change an app's volume, quit and relaunch. The setting should be restored and the tap recreated
-  as soon as the app plays.
-
-### Step 8 — Hardening checklist (before calling it 1.0)
-
-- [x] Follow the output device's **sample rate changes** (`ProcessTap` listens to the aggregate's nominal rate and
-      recomputes coefficients).
-- [x] Rebuild everything after **sleep/wake** and on `kAudioHardwarePropertyServiceRestarted` (`coreaudiod` restart).
-- [x] **Silence watchdog**: remove taps that only receive silence while the app plays (`SilenceWatchdog`).
-- [x] Coalesce `SettingsStore` writes (400 ms) and process-list reloads (150 ms).
-- [ ] Test **device hot-plug** (Bluetooth headphones connecting mid-playback, unplugging a USB interface).
-- [ ] Measure and display the **added latency** (`kAudioDevicePropertyLatency`, safety offset, buffer size), and offer a
-      buffer-size setting (`kAudioDevicePropertyBufferFrameSize`).
-- [ ] Coefficient changes switch filters abruptly. Add a short crossfade or per-sample coefficient interpolation if
-      zipper noise is audible while dragging EQ sliders.
-- [ ] Unit-test `TapCoordinator` by putting `ProcessTap` behind a protocol and using a fake.
-- [ ] Ensure denormals cannot slow the IOProc during silence (flush-to-zero or a tiny DC offset).
+**App**
+* `StatusItemController` (an `NSStatusItem` plus a borderless `NSPanel` hosting SwiftUI) replaces `MenuBarExtra`,
+  which closes whenever another window takes focus. The entry point is plain AppKit (`VolumeEQMain`), because
+  SwiftUI's `App` lifecycle opens a placeholder window. EQ editors and Settings are AppKit-managed windows
+  (`WindowPresenter`).
+* Timers run in `RunLoop.Mode.common`, so meters keep moving while a slider is dragged.
+* `SettingsStore` keeps JSON in UserDefaults (writes debounced 400 ms). Per-app settings are keyed by bundle ID and
+  stored only when they differ from the defaults; device settings are keyed by device UID.
+* A file lock (`SingleInstanceLock`) keeps a second copy from starting: only one instance may own the taps.
 
 ---
+
+## Opening the panel from other apps
+
+VolumeEQ handles `volumeeq://panel` URLs. Each one toggles the menu bar panel, and VolumeEQ starts first if it isn't
+running:
+
+```sh
+open "volumeeq://panel"                                   # under the menu bar icon
+open "volumeeq://panel?rect=3528,6,126,38&edge=bottom"    # beside a button on a dock / bar
+```
+
+- `rect` is the caller's button, as `x,y,width,height` in AppKit screen coordinates (points, origin at the
+  bottom-left of the main screen).
+- `edge` is the screen edge the caller sits on (`top`, `bottom`, `left` or `right`). The panel opens away from it:
+  above a bottom bar, growing upwards, or beside a left or right bar. Without `edge`, the nearest screen edge is used.
+- A click on the caller's button while the panel is open closes it, so the button works as a toggle.
+
+AppBar's Volume widget (`../appBar`) shows a small arrow for this when VolumeEQ is installed. The code is in
+`Support/PanelRequest.swift` (parsing and placement) and `StatusItemController.handle(_:)`.
 
 ## Distribution
 
@@ -395,7 +326,9 @@ notified about changes.
 | **Developer ID + notarization** (website, Homebrew cask) | ✅ recommended | Hardened runtime, no sandbox; private SPI used for app grouping/permission status is acceptable outside the App Store. |
 | Mac App Store | ⚠️ not as-is | Requires App Sandbox and forbids private SPI (`responsibility_get_pid_responsible_for_pid`, TCC preflight). Process taps under the sandbox are untested here. |
 
-Release steps (Developer ID):
+`make release` builds `release/VolumeEQ-<version>.zip` and `.dmg` signed with the local identity from `../_cert`.
+They run on this Mac; other Macs need right-click → Open, because the certificate is only trusted here. For
+public builds, sign with a Developer ID and notarize by hand until `release.sh` does it ([TODO.md](TODO.md), phase 7):
 
 ```bash
 SIGN_IDENTITY="Developer ID Application: Your Company (TEAMID)" make app
@@ -403,9 +336,6 @@ ditto -c -k --keepParent build/VolumeEQ.app build/VolumeEQ.zip
 xcrun notarytool submit build/VolumeEQ.zip --keychain-profile "notary" --wait
 xcrun stapler staple build/VolumeEQ.app
 ```
-
-Then package as a DMG and add an updater (e.g. [Sparkle](https://sparkle-project.org)). An app icon
-(`AppIcon.icns` in `Contents/Resources` + `CFBundleIconFile`, or an asset catalog in the Xcode project) is still to do.
 
 ---
 
@@ -428,7 +358,7 @@ See what the taps are doing: start/stop/errors, plus each tap's input → output
 | Volume keys do nothing / macOS shows its own HUD | Keys are only taken over while the default output has no volume control. Check *Settings → Volume Keys* and Accessibility permission. |
 | `volumectl tap` meter says "silent" | Your terminal app lacks System Audio Recording permission. |
 | App not listed | It only appears while playing (plus 60 s), or if it has saved settings. Check `volumectl processes`. |
-| Browser tab audio listed under a helper name | Grouping fell through to step 4; extend `AudioAppResolver.owningApplication`. |
+| Browser tab audio listed under a helper name | No owner rule matched (see [Finding apps](#implementation-notes)); extend `AudioAppResolver.owningApplication`. |
 | Volume slider disabled for a device | The device has no hardware volume control (common for HDMI/DisplayPort). |
 | `swift test`: "plugin for module 'TestingMacros' not found" | Use `make test` (adds the CLT plugin path). |
 | "plugin for module 'SwiftUIMacros' not found" | You used `@State` in a Command-Line-Tools build. See [Requirements](#requirements). |
@@ -436,31 +366,9 @@ See what the taps are doing: start/stop/errors, plus each tap's input → output
 
 ---
 
-## Roadmap
+## Plan
 
-**Phase 1: make the core solid** (Steps 5–8 above)
-end-to-end verification of per-app taps and volume keys, device hot-plug tests, latency display, app icon,
-notarization pipeline.
-
-**Phase 2: effects**
-* Audio Unit hosting per app and system-wide: enumerate with `AVAudioUnitComponentManager`, instantiate
-  `AUAudioUnit` (out-of-process for safety), call its `renderBlock` from the IOProc with pre-allocated buffers, show its
-  UI via `requestViewController`.
-* Preset export/import as JSON, renaming; a built-in browser for AutoEq profiles (imports already work).
-* "Magic boost"-style loudness / dynamics for small speakers.
-
-**Phase 3: devices and routing**
-* Output groups: stacked aggregate devices (`kAudioAggregateDeviceIsStackedKey`) with drift compensation, system-wide
-  or per app.
-* Per-device settings: max volume, nickname, icon, preferred fallback order, sample-rate picker.
-* "Bluetooth output only": keep headsets in high-quality A2DP by moving the default input elsewhere.
-* AirPlay receivers per app (research the AirPlay HAL device and its data sources).
-
-**Phase 4: automation and polish**
-* Global keyboard shortcuts (per-app volume/mute, set default output/input, toggle mic mute).
-* Shortcuts app actions with App Intents (get/set app volume, mute, set output, set effect parameter).
-* Quick configs: named snapshots of all settings, switched manually or when a device appears.
-* Per-app menu bar icons, compact mode, accent colours, onboarding for the permission.
+Known bugs, refactoring, tests and new features are planned in [TODO.md](TODO.md).
 
 ---
 

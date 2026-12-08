@@ -1,0 +1,274 @@
+# TODO — plan
+
+All planned work in one place: known bugs, refactoring, tests, tooling and new features. The README describes only
+what exists. This plan comes from a full source review (2026-12-08) plus the SoundSource 6 comparison.
+
+Work through the phases in order. Each item has a size (**S** < 2 h, **M** ≤ 1 day, **L** more) and a `file:line`
+where it starts. **(verify)** means the problem follows from the code but hasn't been reproduced yet: confirm it
+first.
+
+---
+
+## Phase 0 — Ship what's done
+
+- [ ] **S** Commit the uncommitted work on `feat/live-meters-menu-panel`: release tooling (`scripts/release.sh`,
+  `scripts/install-app.sh`, Makefile `release` / `install`), the `volumeeq://panel` URL (`Support/PanelRequest.swift`),
+  and the Settings sidebar (`Views/Settings/`, `Support/BuildInfo.swift`, `Support/LoginItemController.swift`).
+- [ ] **M** Verify per-app processing end to end with real audio. Only the output-device EQ has been verified so far.
+  ```bash
+  swift run --package-path VolumeEQKit volumectl apps                      # a playing app's bundle ID
+  swift run --package-path VolumeEQKit volumectl tap com.spotify.client --volume 30
+  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --eq "Bass Boost"
+  swift run --package-path VolumeEQKit volumectl tap com.apple.Music --device <other output UID>
+  ```
+  Then the same from the panel: per-app slider, EQ, output picker, reset.
+- [ ] **S** Verify software volume and the volume keys with an HDMI/DisplayPort output.
+- [ ] **S** Replace the placeholder bundle ID `com.example.VolumeEQ` (Info.plist, `Makefile:37`, `project.yml`,
+  README) before anyone else installs the app. Changing it resets the permissions and the UserDefaults domain.
+- [ ] **M** Device hot-plug test: Bluetooth headphones connecting mid-playback, unplugging a USB interface while an
+  app is processed.
+
+## Phase 1 — Audible bugs
+
+- [ ] **M** Clicks when an EQ band crosses 0 dB, the EQ is toggled or a preset is applied: all filter state is
+  cleared whenever the number of active filters changes (`AudioProcessor.swift:275`; neutral bands are dropped in
+  `Equalizer.swift:110`). Give each band a fixed slot with passthrough coefficients, reset state only on a
+  sample-rate change, and crossfade 10–20 ms on enable/disable.
+- [ ] **S** The preamp changes in one step (auto preamp moves on every band drag) while volume is smoothed
+  (`AudioProcessor.swift:194`, `:280`). Multiply the preamp into the smoothed gain.
+- [ ] **M** Removing a per-app route plays the app with *neutral* parameters for 3 s (`TapCoordinator.swift:147`):
+  the output device's EQ and software volume are dropped, so on an HDMI output the app jumps to 100 %. The output
+  tap also stops excluding the app at once, so it may be heard twice **(verify)**. Let the caller pass drain
+  parameters, and keep excluding draining processes until teardown.
+- [ ] **S** A tap restart stops the old tap before starting the new one (`TapCoordinator.swift:139`): the app is
+  unmuted and plays unprocessed at full level for 50–300 ms. Mute the old processor, start the new tap, then stop
+  the old one. Apply per-app routes before the output route (dictionary order is random today).
+- [ ] **S** A failed tap start is retried on every `apply`, i.e. on every slider tick (`TapCoordinator.swift:69`,
+  `:116`). Destroying the half-built aggregate changes the device list, which triggers another reconcile, so it can
+  loop **(verify)**. Remember failures and back off until the route changes. Ignore device-list changes that only
+  touch VolumeEQ's own aggregates.
+- [ ] **S** Applying a built-in preset leaves auto preamp off after an AutoEq import or a manual preamp change
+  (`Equalizer.swift:126`), so "Bass Boost" runs into the soft clip. Turn auto preamp on in `apply(_:)` and drop the
+  presets' fixed `preamp`.
+- [ ] **S** Auto preamp samples the curve at 161 points and misses narrow peaks by up to 0.7 dB
+  (`Equalizer.swift:92`). Also evaluate at each band's centre frequency.
+- [ ] **M** The limiter is a per-channel tanh soft clip from −1 dBFS (`AudioProcessor.swift:225`): at 200 % every
+  peak distorts, and left and right differently. Add a stereo-linked peak limiter and keep tanh as the last stage.
+- [ ] **S** One NaN/Inf in filter state keeps the tap outputting NaN, and denormals linger after silence
+  (`Biquad.swift:124`, `AudioProcessor.swift:196`). Reset non-finite state and flush tiny values at block end.
+- [ ] **M** **(verify)** The aggregate includes the output device's own input streams and the IOProc runs them
+  (`ProcessTap.swift:191`), so processing an app on a USB headset may switch on its microphone (orange dot). Enable
+  only the tap stream with `kAudioDevicePropertyIOProcStreamUsage`, and locate it by stream index instead of
+  `total - tapChannels`.
+- [ ] **S** If the HAL rejects a device-scoped output tap, the fallback is a *global muting* tap
+  (`ProcessTap.swift:147`) that also captures apps playing to other devices, and later `updateTarget` calls send
+  the rejected description again and restart the tap. Fail instead, or allow the fallback only for meter taps.
+- [ ] **M** No detection of a dead device (`ProcessTap.swift:184`): a sub-device that dies without a device-list
+  change leaves its app muted. Watch `kAudioDevicePropertyDeviceIsAlive` on the aggregate and the output device.
+- [ ] **S** The sample-rate listener is only on the aggregate and registered with `try?` (`ProcessTap.swift:213`).
+  Also listen on the output device and log failures.
+- [ ] **S** If the output buffers are missing, the frame count is 0 and the watchdog sees silence
+  (`StereoBufferBridge.swift:35`). Take the frame count from the tap input.
+
+## Phase 2 — Data safety and app bugs
+
+- [ ] **M** One settings entry that fails to decode wipes *all* per-app settings, device EQs or presets: `load`
+  uses `try?` and returns `[:]`, and the next slider move saves that (`AppAudioSettings.swift:133`). Decode per
+  entry and log failures, back up the raw data before overwriting, and clamp volume / balance / software volume.
+- [ ] **S** The legacy-EQ migration deletes the old key before checking for a default output
+  (`AppAudioSettings.swift:118`, `MixerModel.swift:735`). Delete only after a successful migration.
+- [ ] **S** Settings are JSON-encoded on every change and only flushed on `willTerminate`
+  (`AppAudioSettings.swift:139`): a crash or `kill` loses up to 400 ms. Encode in `flush()`, and also flush when the
+  panel or an editor closes.
+- [ ] **S** `volumeeq://panel?rect=` accepts `nan`, `inf` and empty fields (`PanelRequest.swift:31`); `nan`
+  reaches `NSWindow.setFrame`. Use `omittingEmptySubsequences: false` and require finite values.
+- [ ] **M** Panel placement is only clamped along the bar (`PanelRequest.swift:58`, `StatusItemController.swift:212`):
+  above a bottom bar it can run under the menu bar, growing content runs off screen, and left/right x isn't clamped.
+  Clamp in `StatusPanel.setFrame` to the screen's visible frame, limit the apps list height, and re-place on
+  `didChangeScreenParametersNotification`.
+- [ ] **S** A plain `volumeeq://panel` (no `rect`) from another app's button reopens the panel its own click just
+  closed (`StatusItemController.swift:87`). Apply the time-based toggle check without a rect too.
+- [ ] **S** **(verify)** After closing the panel VolumeEQ stays the active app with no key window, so keystrokes go
+  nowhere (`StatusItemController.swift:112`). Give activation back to the previous app.
+- [ ] **S** `WindowPresenter` keeps every window forever (`WindowPresenter.swift:35`): each EQ editor ever opened
+  keeps observing the model, and the cached Settings window never re-reads the login item or permission state on
+  reopen. Drop editors on close; refresh Settings when its window is shown.
+- [ ] **S** **(verify)** Double-click to reset an EQ band likely never fires: the parent's tap gesture loses to the
+  slider's drag gesture (`EqualizerView.swift:120`, `VerticalSlider.swift:39`). Move it into `VerticalSlider`.
+- [ ] **S** The EQ band binding getter has no bounds check (`EqualizerView.swift:41`) and can crash when the band
+  count changes (AutoEq import ↔ graphic preset).
+- [ ] **S** The band analyzer caps at 32 bands but the app compares against the full count
+  (`BandAnalyzer.swift:11`, `MixerModel.swift:497`): editor meters never move for imports with more than 32 bands.
+- [ ] **S** More than 64 filters are cut off silently while the preamp is computed from all of them
+  (`AudioProcessor.swift:246`). Warn or reject on import.
+- [ ] **M** AutoEq import (`AutoEqImport.swift`):
+  - error line numbers skip blank lines;
+  - `Filter: ON PK …` (unnumbered APO) is ignored and REW headers / `None` slots abort the import;
+  - an unparseable Gain/Q silently becomes 0 dB / the default Q (`3,5 dB`);
+  - `BW Oct` is ignored, several `Preamp:` lines don't add up, and `Channel:` is ignored.
+- [ ] **M** Volume keys (`VolumeKeyMonitor.swift:43`): the event tap filters every media key on the main thread; a
+  tap killed by revoking Accessibility is never recreated; `stop()` doesn't invalidate the mach port; the trust
+  prompt shows on every launch while missing.
+- [ ] **S** A second launch blocks 3 s and then exits silently, dropping its `volumeeq://` URL
+  (`SingleInstanceLock.swift:19`). Exit at once, and open the panel on `applicationShouldHandleReopen`.
+- [ ] **S** **(verify)** A URL that launches the app is handled before the menu bar has placed the status item
+  (`VolumeEQApp.swift:45`). Defer one run-loop turn.
+- [ ] **S** Silence watchdog false positives (`MixerModel.swift:554`, `:569`, `SilenceWatchdog.swift:17`):
+  permission `.unknown` is treated as denied, apps playing on *other* devices count as sources of the output tap,
+  and `elapsed` isn't clamped after sleep. Count only apps on the default output, don't remove on `.unknown`,
+  clamp `elapsed`.
+- [ ] **S** For helpers resolved by enclosing bundle, `AudioApp.pid` is the helper's PID (`AudioApp.swift:86`).
+  Use the owning app's PID.
+- [ ] **S** Stale tap errors: a failed route's error is never cleared after the route goes away
+  (`TapCoordinator.swift:96`).
+
+## Phase 3 — Performance
+
+- [ ] **M** Meters re-render the whole panel 30× a second: `LevelMeters.levels` is one observed dictionary
+  (`LevelMeters.swift:30`), read in every `AppRowView` and the output section. Use one observable channel per key
+  and leaf meter views. Always reserve the meter's space, which also stops the panel from jumping when it opens.
+- [ ] **M** Every slider drag event runs a full reconcile (`MixerModel.swift:716` → `reconcileTaps` →
+  `coordinator.apply` + `updateVisibleApps` + `reconcileMonitors`), and `VerticalSlider` writes even unchanged
+  values (`VerticalSlider.swift:41`). Add a parameter-only path straight to the route's processor.
+- [ ] **S** Cache `AudioProcessList.currentProcessObjectID`: about 0.44 ms per Core Audio query, two per reconcile.
+  Cache only non-nil, clear on a `coreaudiod` restart.
+- [ ] **M** Coarse observation: views read whole dictionaries (`settings(for:)`, `equalizer(for:)`), so one app's
+  slider re-renders every row and open editor; device volume and EQ share `deviceSettings`.
+- [ ] **S** Meters draw about 1,000 rects per frame (`StereoLevelMeter.swift:31`, `VerticalLevelMeter.swift:31`).
+  Batch into a few paths per colour; one shared zone function.
+- [ ] **S** Meter taps run full output I/O writing zeros and keep Bluetooth devices awake 15 s after the panel
+  closes (`StereoBufferBridge.swift:36`). Disable their output streams.
+- [ ] **S** `AudioSystem.device(uid:)` builds every device to find one (`AudioSystem.swift:43`). Use
+  `kAudioHardwarePropertyTranslateUIDToDevice`.
+- [ ] **S** `effectivePreamp` (161 × bands trig evaluations) runs in a SwiftUI binding getter
+  (`EqualizerView.swift:37`); cache it per settings value.
+- [ ] **M** Band meters are 2nd-order band-passes on an L+R mono sum (`BandAnalyzer.swift:13`): neighbours leak
+  ~5 dB, hard-panned audio reads 6 dB low. Cascade sections and measure max(L, R).
+
+## Phase 4 — Refactoring
+
+- [ ] **M** Extract tap planning from `MixerModel.reconcileTaps()` (`MixerModel.swift:764`) into a pure
+  `TapPlanner.plan(input) -> (routes, errors)`, so the routing rules get unit tests.
+- [ ] **L** Split the rest of `MixerModel` (849 lines) into `DeviceController` (devices, volume, listeners),
+  `AppCatalog` (processes, grouping, recent activity, icons), `MeterService` (monitor taps, meter timer, spectra),
+  `SilenceGuard` (watchdog, blocked keys) and `VolumeKeysController` (keys + HUD). `MixerModel` stays the façade.
+- [ ] **M** `TapCoordinator`: a `TapSession` protocol with an injected factory instead of constructing
+  `ProcessTap` (`TapCoordinator.swift:116`); move policy that is now split with `MixerModel` (exclusion lists,
+  drain parameters, retry/backoff, update order) into the coordinator.
+- [ ] **M** `ProcessTap`: pure builders for the tap description and aggregate composition, a resource owner that
+  tears down in order, a `@MainActor` lifecycle object with health callbacks; log the destroy calls' status codes.
+- [ ] **S** Concurrency: `ProcessTap` and `AudioPropertyListener` are `@unchecked Sendable` with unsynchronized
+  state (`ProcessTap.swift:23`, `AudioPropertyListener.swift:7`). Make them `@MainActor`; add a main-queue listener
+  factory that does the `assumeIsolated` wrap.
+- [ ] **S** The EQ read-modify-write (toggle, apply preset) is duplicated in four views (`OutputEqualizerRow`,
+  `AppDetailView`, `EqualizerView`, `EqualizerPresetActions`). Add `MixerModel.updateEqualizer(for:_:)`.
+- [ ] **S** Shared helpers and constants: `VolumeSymbol` (copied in `MixerModel.swift:202`, `VolumeHUD.swift:87`),
+  `PercentLabel`, `PanelMetrics` (380 width, 92 name width…), meter floors, `48_000`, the 0.05 dB neutral
+  threshold; `OSAllocatedUnfairLock` for the duplicated mailbox code in `AudioProcessor` and `BandAnalyzer`.
+- [ ] **S** Stop swallowing errors with `try?` (`MixerModel.swift:174`, `:176`, `:188`, `:198`, `SettingsStore`,
+  `VolumeKeyMonitor.swift:51`); one `Logger` extension with fixed categories.
+- [ ] **S** Localization readiness: pass `LocalizedStringResource` through `SectionHeader`, `PanelMenu`,
+  `FooterIconButton`, `SettingsPane.title`, `EqualizerTarget.title`; move user-facing strings out of the model
+  (`MixerModel.silenceMessage`); `defaultLocalization` in the package.
+- [ ] **S** `EqualizerTarget` hashes the display name (`MixerModel.swift:9`); identity should be uid / bundle ID.
+- [ ] **S** Remove dead code: `TapCoordinator.hasSession`, `AudioDevice.availableSampleRates`,
+  `setNominalSampleRate`, `manufacturer`, `AudioApp.isRecording`, `StatusItemController.isPanelOpen`; later
+  `migrateLegacySystemEqualizer()`.
+
+## Phase 5 — Tests
+
+`make test` runs 38 tests in 6 suites; the app package has none.
+
+- [ ] **M** A `VolumeEQCore` library target in the app package (the executable's `-sectcreate` flags make it hard
+  to test directly), with Swift Testing suites for `PanelRequest` parsing, `PanelPlacement` (each edge, panel
+  taller than the screen, negative screen origins), `SettingsStore` on `UserDefaults(suiteName:)` (round trip, old
+  payloads, one corrupt entry), `BuildInfo`, `LevelMeters`, `TapPlanner`. Add it to `make test`.
+- [ ] **M** `StereoBufferBridge`: interleaved / non-interleaved, input channel offset, mono tap and mono output,
+  more than 2 output channels, > 4096 frames, NULL buffers, `writesOutput: false`.
+- [ ] **M** `TapCoordinator` diffing with a fake session: parameter-only → no restart, target change →
+  `updateTarget`, device/mode change → restart, cancelled removal, error clearing, failure backoff.
+- [ ] **M** DSP: state continuity across updates, preamp smoothing, `setSampleRate`, the 64-filter cap, AutoEq
+  edge cases, filter output vs `magnitude(at:)` for every type, a `--sanitize=thread` stress test. Fix weak tests
+  (`stateProcessesImpulseResponse` uses passthrough coefficients; the Nyquist test only checks finiteness).
+
+## Phase 6 — Accessibility
+
+- [ ] **M** Labels and values: mute buttons ("Mute Spotify"), the app/device/balance sliders (percent value), the
+  expand chevron (expanded state), meters (app name) — `AppRowView.swift:29`, `MenuBarContentView.swift:109`.
+- [ ] **M** `VerticalSlider`: a band label ("1 kHz") and keyboard focus with arrow-key steps
+  (`VerticalSlider.swift:50`); a value summary on `ResponseCurveView`.
+- [ ] **S** Focus: `.focusEffectDisabled()` hides the focus ring for keyboard users (`PanelMenu.swift:20`), and
+  `clearInitialFocus()` runs on every `didBecomeKey` (`WindowVisibilityReader.swift:55`). Clear focus only on first
+  show; use `Toggle` in menus for native checked state; VoiceOver announcement for the volume HUD.
+
+## Phase 7 — Tooling and distribution
+
+- [ ] **S** CI: a GitHub Actions workflow on `macos-26` that runs `make build`, `make test` and
+  `SIGN_IDENTITY=- make app` with the Command Line Tools selected.
+- [ ] **S** `Makefile:7` adds the CLT Testing plugin path whatever toolchain is active; derive it from
+  `xcrun -f swift`.
+- [ ] **S** `scripts/release.sh:23` aborts outside a git checkout (`pipefail`); `rm -rf release/` deletes earlier
+  releases; a dirty tree reuses the build number. Use per-version folders and refuse a dirty tree unless
+  `ALLOW_DIRTY=1`.
+- [ ] **M** Notarization in `release.sh` (`NOTARY_PROFILE`): sign → zip → `notarytool --wait` → staple → DMG →
+  sign, notarize, staple. Needs a Developer ID certificate.
+- [ ] **S** `scripts/install-app.sh:9` reads the Info.plist before checking the app exists; warn when the build is
+  ad-hoc signed (permissions won't carry over).
+- [ ] **S** `scripts/bundle-app.sh:45` timestamps with Apple's server for the self-signed identity too, so local
+  builds need network. Timestamp only `Developer ID Application` identities.
+- [ ] **S** The app is arm64-only while `LSMinimumSystemVersion` 14.2 allows Intel Macs: build universal or
+  declare arm64-only.
+- [ ] **S** Delete `VolumeEQ/project.yml` and `make xcodeproj` (never generated; Xcode isn't used), or test them.
+- [ ] **S** App icon (`AppIcon.icns`, `CFBundleIconFile`); About shows an SF Symbol tile until then.
+- [ ] **S** `CFBundleURLName` in reverse-DNS form; ⌘W on the panel should close it instead of beeping.
+- [ ] **M** Updates: Sparkle (or a GitHub Releases check).
+
+## Phase 8 — Features
+
+From the SoundSource 6 comparison and the earlier roadmap. Recommended order: A → B → C.
+
+**A. Audio Devices (per-device settings)**
+- [ ] **M** "Bluetooth output only": when headphones become the input, switch the input back so they stay in
+  high-quality A2DP.
+- [ ] **S** Lock input volume: undo mic-gain changes made by Zoom / Teams.
+- [ ] **M** Per-device max volume, balance slider (API exists), nickname, icon, hide device.
+- [ ] **M** Preferred device order: pick the next output from the list when the current one disconnects.
+- [ ] **S** Hide devices that can't be a system output (`kAudioDevicePropertyDeviceCanBeDefaultDevice`, e.g.
+  "Microsoft Teams Audio").
+- [ ] **S** Sample-rate picker (API exists), forced software volume.
+- [ ] **M** Show the added latency (`kAudioDevicePropertyLatency`, safety offset, buffer size) and a buffer-size
+  setting.
+- [ ] **M** An Audio Devices window that holds all of the above.
+
+**B. Shortcuts and menus**
+- [ ] **M** Global hotkeys: mic mute everywhere, set system output / input, per-app volume and mute.
+- [ ] **S** ⌘, opens Settings (the app menu in `VolumeEQApp.swift:68` only has Quit).
+- [ ] **S** Confirmation for "Reset All App Settings" (`GeneralSettingsPane.swift`).
+- [ ] **M** Right-click menu on the status item: larger volume slider, inputs always shown.
+- [ ] **S** Menu bar icon options (volume-level speaker, device type, VolumeEQ icon); outlined meter for apps
+  that went quiet less than 60 s ago; volume feedback sound.
+
+**C. Quick Configs**
+- [ ] **L** Named snapshots of all settings (app volumes and EQs, device settings, default devices), switched by
+  click or applied when a device connects.
+
+**D. Automation**
+- [ ] **M** More `volumeeq://` actions (open settings, set volume, mute) and matching `volumectl` commands for
+  Shortcuts' "Run Shell Script".
+- [ ] **M** Shortcuts actions with App Intents — check first whether they build with the Command Line Tools.
+
+**E. Effects**
+- [ ] **L** Audio Unit hosting per app and on outputs (`AVAudioUnitComponentManager`, out-of-process `AUAudioUnit`,
+  `renderBlock` from the IOProc with preallocated buffers).
+- [ ] **M** Preset export / import as JSON, renaming; a browser for AutoEq profiles.
+- [ ] **M** Loudness / "magic boost" for small speakers.
+
+**F. Routing**
+- [ ] **L** Output groups: stacked aggregate devices with drift compensation, system-wide or per app.
+- [ ] **S** AirPlay picker button (`AVRoutePickerView`); receivers appear as Core Audio devices once selected.
+- [ ] **L** Per-app AirPlay (research).
+- [ ] **L** More than two channels (the pipeline is stereo; 5.1/7.1 is folded to front L/R).
+
+**G. Polish**
+- [ ] **S** Permission onboarding on first launch.
+- [ ] **M** Per-app menu bar icons, compact mode, accent colours.
