@@ -104,14 +104,14 @@ first.
   only once migrated (or deliberately dropped), and the migration runs on every device reload.
 - [x] **S** Settings were JSON-encoded on every change and only flushed on `willTerminate`. Now they're encoded in
   `flush()`, which also runs when the panel or any window closes.
-- [ ] **S** `volumeeq://panel?rect=` accepts `nan`, `inf` and empty fields (`PanelRequest.swift:31`); `nan`
-  reaches `NSWindow.setFrame`. Use `omittingEmptySubsequences: false` and require finite values.
-- [ ] **M** Panel placement is only clamped along the bar (`PanelRequest.swift:58`, `StatusItemController.swift:212`):
-  above a bottom bar it can run under the menu bar, growing content runs off screen, and left/right x isn't clamped.
-  Clamp in `StatusPanel.setFrame` to the screen's visible frame, limit the apps list height, and re-place on
-  `didChangeScreenParametersNotification`.
-- [ ] **S** A plain `volumeeq://panel` (no `rect`) from another app's button reopens the panel its own click just
-  closed (`StatusItemController.swift:87`). Apply the time-based toggle check without a rect too.
+- [x] **S** `volumeeq://panel?rect=` accepted `nan`, `inf` and empty fields. It now needs exactly four finite
+  numbers.
+- [x] **M** Panel placement was only clamped along the bar. Now both axes are clamped (`PanelPlacement.anchor`),
+  `StatusPanel.setFrame` keeps the panel inside the screen while its content grows, the apps list gets shorter on
+  short screens, and the panel is placed again (or, for another app's button, closed) when the screens change.
+  Covered by `PanelPlacementTests`; not yet tried on a real short screen or a bottom bar.
+- [x] **S** A plain `volumeeq://panel` (no `rect`) from another app's button reopened the panel its own click just
+  closed. The time-based toggle check now applies without a rect too.
 - [ ] **S** **(verify)** After closing the panel VolumeEQ stays the active app with no key window, so keystrokes go
   nowhere (`StatusItemController.swift:112`). Give activation back to the previous app.
 - [ ] **S** `WindowPresenter` keeps every window forever (`WindowPresenter.swift:35`): each EQ editor ever opened
@@ -199,13 +199,14 @@ first.
 
 ## Phase 5 — Tests
 
-`make test` runs 79 tests in 4 targets (DSP 50, taps 17, devices 4, app 8).
+`make test` runs 93 tests in 4 targets (DSP 50, taps 17, devices 4, app 22).
 
 - [x] **S** A test target for the app package. SwiftPM tests the executable target directly (`@testable import
   VolumeEQ`, no library split needed); `make test` runs it. `SettingsStoreTests` (8 tests): round trip, deferred
   writes, old payloads, one unreadable entry, unreadable list, garbage, clamping, legacy EQ.
-- [ ] **M** More app suites: `PanelRequest` parsing, `PanelPlacement` (each edge, panel taller than the screen,
-  negative screen origins), `BuildInfo`, `LevelMeters`, `TapPlanner`.
+- [x] **S** `PanelRequestTests` and `PanelPlacementTests` (each edge, panel taller than the screen, negative
+  screen origins, growing content, apps list limit).
+- [ ] **M** More app suites: `BuildInfo`, `LevelMeters`, `TapPlanner`.
 - [ ] **M** `StereoBufferBridge`: interleaved / non-interleaved, input channel offset, mono tap and mono output,
   more than 2 output channels, > 4096 frames, NULL buffers, `writesOutput: false`.
 - [x] **M** `TapCoordinator` diffing with a fake session (`TapCoordinatorTests`, 10 tests): parameter-only → no

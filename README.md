@@ -34,7 +34,7 @@ project; it does not reuse any SoundSource code, assets or branding. `VolumeEQ` 
 | Area | State |
 | --- | --- |
 | Device layer (list, default device, volume, mute, balance, sample rate, change listeners) | ✅ verified against real hardware via `volumectl` |
-| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, stereo-linked peak limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 79 tests in 4 targets) |
+| DSP (EQ, automatic preamp headroom, presets, AutoEq import, smoothed gain, balance, stereo-linked peak limiter, meters, band analyzer) | ✅ unit-tested (`make test`: 93 tests in 4 targets) |
 | Per-app process discovery and grouping (helpers, WebKit, background agents → owning app) | ✅ verified with `volumectl apps` |
 | **Output EQ per device** (device-scoped tap) | ✅ **verified end-to-end** with real audio (44.1 kHz interface, auto preamp, no clipping) |
 | Per-app taps (volume, mute, boost to 200 %, EQ, balance, output routing) | 🟡 implemented; first end-to-end run pending ([TODO.md](TODO.md), phase 0) |
@@ -207,7 +207,7 @@ Two quirks of a **Command-Line-Tools-only** setup (no Xcode), both already handl
 
 ```bash
 # 1. Build and test the engine
-make test                                   # 79 tests (Swift Testing; DSP, devices, taps, app)
+make test                                   # 93 tests (Swift Testing; DSP, devices, taps, app)
 
 # 2. Poke at the engine from the terminal (read-only commands)
 swift run --package-path VolumeEQKit volumectl devices
