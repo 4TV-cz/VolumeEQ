@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → General: login item, menu panel behaviour, volume keys and reset.
+/// Settings → General: login item, menu bar panel behaviour, volume keys and reset.
 struct GeneralSettingsPane: View {
     @Environment(MixerModel.self) private var model
     let loginItem: LoginItemController
@@ -18,8 +18,8 @@ struct GeneralSettingsPane: View {
                 }
             }
 
-            Section("Menu Panel") {
-                Toggle("Keep the menu panel open while an equalizer editor is open", isOn: Binding(
+            Section("Menu Bar Panel") {
+                Toggle("Keep the menu bar panel open while an EQ editor is open", isOn: Binding(
                     get: { model.keepsPanelOpenWhileEditing },
                     set: { model.setKeepsPanelOpenWhileEditing($0) }
                 ))

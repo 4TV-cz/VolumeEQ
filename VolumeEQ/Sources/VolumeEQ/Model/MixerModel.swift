@@ -14,7 +14,7 @@ enum EqualizerTarget: Hashable {
     var title: String {
         switch self {
         case .device(_, let name): "\(name) — Output EQ"
-        case .app(_, let name): "\(name) — Equalizer"
+        case .app(_, let name): "\(name) — App EQ"
         }
     }
 
@@ -91,12 +91,12 @@ final class MixerModel {
     private(set) var customPresets: [CustomPreset]
     private(set) var tapErrors: [String: String] = [:]
     private(set) var permission: AudioCapturePermission.Status = .unknown
-    /// UI state: app rows whose detail area is open (kept while the menu panel is closed).
+    /// UI state: app rows whose detail area is open (kept while the menu bar panel is closed).
     private(set) var expandedApps: Set<String> = []
 
     // MARK: Volume keys
     private(set) var volumeKeysEnabled: Bool
-    /// Keep the menu panel open while an equalizer editor is open.
+    /// Keep the menu bar panel open while an equalizer editor is open.
     private(set) var keepsPanelOpenWhileEditing: Bool
     private(set) var accessibilityTrusted = VolumeKeyMonitor.isTrusted
 
@@ -437,10 +437,10 @@ final class MixerModel {
         reconcileMonitors()
     }
 
-    /// Meters are needed by the menu panel or by an open equalizer editor.
+    /// Meters are needed by the menu bar panel or by an open equalizer editor.
     private var metersActive: Bool { metersVisible || !visibleEditors.isEmpty }
 
-    /// The menu panel is open: update meters at 30 Hz, otherwise once a second for the watchdog only.
+    /// The menu bar panel is open: update meters at 30 Hz, otherwise once a second for the watchdog only.
     func setMetersVisible(_ visible: Bool) {
         guard visible != metersVisible else { return }
         metersVisible = visible

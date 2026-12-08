@@ -11,7 +11,7 @@ final class WindowPresenter {
 
     private var windows: [String: NSWindow] = [:]
     static let editorPrefix = "eq."
-    /// Posted (object: the window) whenever a window is shown, so the menu panel can decide whether to close even
+    /// Posted (object: the window) whenever a window is shown, so the menu bar panel can decide whether to close even
     /// if macOS doesn't make the new window key (for example when VolumeEQ isn't allowed to activate).
     static let didShowWindow = Notification.Name("VolumeEQ.WindowPresenter.didShowWindow")
 

@@ -168,7 +168,7 @@ final class SettingsStore {
         set { defaults.set(newValue, forKey: Key.volumeKeysEnabled) }
     }
 
-    /// Keep the menu panel open while an equalizer editor is open (default on).
+    /// Keep the menu bar panel open while an equalizer editor is open (default on).
     var keepPanelOpenWhileEditing: Bool {
         get { defaults.object(forKey: Key.keepPanelOpenWhileEditing) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.keepPanelOpenWhileEditing) }
