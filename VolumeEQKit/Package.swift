@@ -33,7 +33,7 @@ let package = Package(
         ),
         .testTarget(name: "AudioDSPTests", dependencies: ["AudioDSP"]),
         .testTarget(name: "AudioDevicesTests", dependencies: ["AudioDevices"]),
-        .testTarget(name: "AudioTapsTests", dependencies: ["AudioTaps"]),
+        .testTarget(name: "AudioTapsTests", dependencies: ["AudioTaps", "AudioDSP"]),
     ],
     swiftLanguageModes: [.v6]
 )

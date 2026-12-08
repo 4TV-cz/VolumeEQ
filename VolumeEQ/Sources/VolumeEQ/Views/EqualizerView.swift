@@ -1,34 +1,104 @@
 import AudioDSP
 import SwiftUI
 
-/// Equalizer editor: preamp (automatic or manual), presets (built-in and your own), AutoEq import,
-/// one slider per band and a live response curve.
+/// An equalizer editor window. The output editor follows the current output device (title included); with no
+/// output device it says so.
 struct EqualizerView: View {
     @Environment(MixerModel.self) private var model
-    let target: EqualizerTarget
+    let subject: EditorSubject
+    /// Owned by the window for as long as it exists.
+    let interaction: EditorInteraction
 
-    static func present(_ target: EqualizerTarget, model: MixerModel) {
-        WindowPresenter.shared.show(id: target.windowID, title: target.title) {
-            EqualizerView(target: target).environment(model)
+    static func present(_ subject: EditorSubject, model: MixerModel) {
+        WindowPresenter.shared.show(
+            id: subject.windowID, title: title(model.target(for: subject)),
+            appearance: NSAppearance(named: .darkAqua), background: StudioPalette.backgroundNSColor
+        ) {
+            EqualizerView(subject: subject, interaction: EditorInteraction()).environment(model)
         }
     }
 
+    static func present(_ target: EqualizerTarget, model: MixerModel) {
+        present(EditorSubject(target), model: model)
+    }
+
+    static func title(_ target: EqualizerTarget?) -> String {
+        target?.title ?? "Output EQ"
+    }
+
+    var body: some View {
+        let target = model.target(for: subject)
+        Group {
+            if let target {
+                EqualizerEditor(target: target)
+            } else {
+                Text("No output device")
+                    .font(.system(size: 13))
+                    .foregroundStyle(StudioPalette.label)
+                    .frame(width: 640, height: 240)
+            }
+        }
+        .padding(16)
+        .background(StudioPalette.background)
+        .environment(\.colorScheme, .dark)
+        .environment(interaction)
+        // The analyzer runs only while this window is on screen.
+        .background(WindowVisibilityReader { visible in model.setEditorVisible(subject, visible) })
+        .background(WindowTitleUpdater(title: Self.title(target)))
+    }
+}
+
+/// The studio equalizer editor for one target: a live L / R spectrum with max and min traces behind the EQ curve
+/// (drag its nodes), one fader per band with its level, and an output strip with meters, peak / max / min readouts
+/// and the pan knob.
+private struct EqualizerEditor: View {
+    @Environment(MixerModel.self) private var model
+    let target: EqualizerTarget
+
     var body: some View {
         let equalizer = model.equalizer(for: target)
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Toggle("Enabled", isOn: binding({ $0.isEnabled }, { $0.isEnabled = $1 }))
-                    .toggleStyle(.switch)
-                Toggle("Auto preamp", isOn: binding({ $0.isAutoPreampEnabled }, { $0.isAutoPreampEnabled = $1 }))
-                    .toggleStyle(.checkbox)
-                    .help("Lowers the preamp by the curve's largest boost so the EQ never clips.")
-                Spacer()
-                EqualizerPresetMenu(target: target)
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                header(equalizer)
+                SpectrumChartView(target: target, equalizer: equalizer) { index, gain in
+                    var updated = model.equalizer(for: target)
+                    updated.setGain(gain, forBand: index)
+                    model.setEqualizer(updated, for: target)
+                }
+                .frame(height: 280)
+                ChartLegend(target: target)
+                faders(equalizer)
             }
+            .frame(width: max(620, CGFloat(equalizer.bands.count) * 56 + 70))
+            OutputStripView(target: target)
+        }
+    }
 
-            ResponseCurveView(equalizer: equalizer)
-                .frame(height: 110)
+    private func header(_ equalizer: EqualizerSettings) -> some View {
+        HStack(spacing: 12) {
+            PowerButton(isOn: binding({ $0.isEnabled }, { $0.isEnabled = $1 }))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(target.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                Text("\(target.scope) · \(equalizer.presetName ?? (equalizer.isGraphic ? "Custom" : "Imported curve"))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(StudioPalette.label)
+            }
+            Spacer()
+            Toggle("Auto headroom", isOn: binding({ $0.isAutoPreampEnabled }, { $0.isAutoPreampEnabled = $1 }))
+                .toggleStyle(.checkbox)
+                .help("""
+                    Keeps the preamp at 0 dB: only the frequencies you change get louder or quieter. If a boost \
+                    would clip, the level is lowered just for those moments.
+                    """)
+            EqualizerPresetMenu(target: target)
+                .fixedSize()
+        }
+    }
 
+    private func faders(_ equalizer: EqualizerSettings) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 6) {
                 BandColumn(
                     label: "Pre",
@@ -36,27 +106,34 @@ struct EqualizerView: View {
                     value: binding({ $0.effectivePreamp }, { $0.setPreamp($1) }),
                     range: EqualizerSettings.preampRange
                 )
-                Divider().padding(.horizontal, 4)
+                Rectangle().fill(StudioPalette.border).frame(width: 1).padding(.horizontal, 2)
                 ForEach(equalizer.bands.indices, id: \.self) { index in
                     let band = equalizer.bands[index]
                     BandColumn(
                         label: Self.label(for: band.frequency),
                         detail: Self.detail(for: band.type),
-                        value: binding({ $0.bands[index].gain }, { $0.setGain($1, forBand: index) }),
-                        range: EqualizerSettings.gainRange
-                    )
-                    .disabled(!band.type.usesGain)
+                        // The layout can change under a live binding (AutoEq import ↔ preset): read safely.
+                        value: binding({ $0.bands.indices.contains(index) ? $0.bands[index].gain : 0 },
+                                       { $0.setGain($1, forBand: index) }),
+                        range: EqualizerSettings.gainRange,
+                        isEditable: band.type.usesGain
+                    ) {
+                        BandMeter(target: target, frequency: band.frequency)
+                            .frame(width: 7)
+                    }
                 }
             }
-            .frame(height: 220)
+            .frame(height: 200)
             .opacity(equalizer.isEnabled ? 1 : 0.5)
-
-            Text("Drag a slider to adjust · double-click to reset it to 0 dB")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text("Drag a fader or a node on the curve · double-click either to reset it to 0 dB")
+                .font(.system(size: 10))
+                .foregroundStyle(StudioPalette.label)
         }
-        .padding(18)
-        .frame(width: max(600, CGFloat(equalizer.bands.count) * 46 + 160))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(StudioPalette.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(StudioPalette.border))
     }
 
     // MARK: Helpers
@@ -95,25 +172,110 @@ struct EqualizerView: View {
     }
 }
 
-struct BandColumn: View {
+/// One slider column: value, slider (with an optional live meter beside it), frequency label.
+struct BandColumn<Meter: View>: View {
     let label: String
     var detail: String?
     @Binding var value: Double
     let range: ClosedRange<Double>
+    var isEditable = true
+    @ViewBuilder var meter: Meter
 
     var body: some View {
         VStack(spacing: 6) {
             Text(String(format: "%+.1f", value))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
-            VerticalSlider(value: $value, range: range)
-                .onTapGesture(count: 2) { value = 0 }
+            HStack(spacing: 3) {
+                VerticalSlider(value: $value, range: range)
+                    .onTapGesture(count: 2) { value = 0 }
+                    .disabled(!isEditable)
+                meter
+            }
             Text(label)
                 .font(.caption.monospacedDigit())
             Text(detail ?? " ")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .frame(width: 40)
+        .frame(width: Meter.self == EmptyView.self ? 40 : 50)
+    }
+}
+
+extension BandColumn where Meter == EmptyView {
+    init(label: String, detail: String? = nil, value: Binding<Double>, range: ClosedRange<Double>) {
+        self.init(label: label, detail: detail, value: value, range: range) { EmptyView() }
+    }
+}
+
+/// The equalizer's on / bypass switch.
+private struct PowerButton: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "power")
+                    .font(.system(size: 11, weight: .bold))
+                Text(isOn ? "ON" : "BYPASS")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+            }
+            .foregroundStyle(isOn ? Color.black : .white.opacity(0.6))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(isOn ? StudioPalette.power : Color.white.opacity(0.08)))
+            .shadow(color: isOn ? StudioPalette.power.opacity(0.5) : .clear, radius: 6)
+        }
+        .buttonStyle(.plain)
+        .help(isOn ? "Equalizer on: click to bypass it" : "Equalizer bypassed: click to switch it on")
+        .accessibilityLabel("Equalizer")
+        .accessibilityValue(isOn ? "On" : "Bypassed")
+    }
+}
+
+/// What the chart's lines mean, and whether it's live.
+private struct ChartLegend: View {
+    let target: EqualizerTarget
+
+    var body: some View {
+        HStack(spacing: 14) {
+            swatch(StudioPalette.left, "Left")
+            swatch(StudioPalette.right, "Right")
+            line(dash: [], "Max")
+            line(dash: [3, 3], "Min")
+            swatch(StudioPalette.input, "Before EQ", filled: false)
+            swatch(StudioPalette.curve, "EQ curve", filled: false)
+            Spacer()
+            LiveMeterCaption(target: target)
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(StudioPalette.label)
+    }
+
+    private func swatch(_ color: Color, _ title: String, filled: Bool = true) -> some View {
+        HStack(spacing: 5) {
+            if filled {
+                RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.6)).frame(width: 10, height: 8)
+            } else {
+                Capsule().fill(color).frame(width: 12, height: 2)
+            }
+            Text(title)
+        }
+    }
+
+    private func line(dash: [CGFloat], _ title: String) -> some View {
+        HStack(spacing: 5) {
+            Canvas { context, size in
+                var path = Path()
+                path.move(to: CGPoint(x: 0, y: size.height / 2))
+                path.addLine(to: CGPoint(x: size.width, y: size.height / 2))
+                context.stroke(path, with: .color(.white.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: dash))
+            }
+            .frame(width: 14, height: 6)
+            Text(title)
+        }
     }
 }

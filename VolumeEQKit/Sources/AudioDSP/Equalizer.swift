@@ -17,6 +17,15 @@ public struct EqualizerBand: Codable, Hashable, Sendable {
     /// A gain-type band at (almost) 0 dB does nothing and can be skipped.
     public var isNeutral: Bool { type.usesGain && abs(gain) < 0.05 }
 
+    /// What the band's filter slot stands for apart from its gain and Q: changing it swaps the filter, so the audio
+    /// chain crossfades instead of carrying the filter memory over.
+    public struct Slot: Hashable, Sendable {
+        public var type: FilterType
+        public var frequency: Double
+    }
+
+    public var slot: Slot { Slot(type: type, frequency: frequency) }
+
     public func coefficients(sampleRate: Double) -> BiquadCoefficients {
         BiquadCoefficients(type: type, frequency: frequency, q: q, gain: gain, sampleRate: sampleRate)
     }
@@ -32,14 +41,16 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
     public static let graphicQ = 1.41
     public static let gainRange: ClosedRange<Double> = -12...12
     public static let preampRange: ClosedRange<Double> = -24...12
-    /// Frequencies at which the curve is analysed for automatic headroom.
+    /// Frequencies at which the curve is analysed for its largest boost.
     static let analysisFrequencies: [Double] = (0...160).map { 20 * pow(1_000, Double($0) / 160) }
 
     public var isEnabled: Bool
     /// Manual preamp in dB, used when `isAutoPreampEnabled` is false.
     public var preamp: Double
-    /// When on, the preamp is set automatically to cancel the curve's largest boost, so the EQ never pushes
-    /// audio into the limiter.
+    /// Automatic headroom (the default): the preamp stays at 0 dB, so only the frequencies the bands change get
+    /// louder or quieter and everything else plays exactly as with the equalizer off. A boost that would clip is
+    /// caught by the processor's peak limiter, which lowers the level only while it would clip. When off, the
+    /// manual `preamp` is applied.
     public var isAutoPreampEnabled: Bool
     public var bands: [EqualizerBand]
     /// Name of the preset the settings came from; nil once the user edits a band.
@@ -92,15 +103,17 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
     public func maxBandBoost(sampleRate: Double = 48_000) -> Double {
         let coefficients = activeCoefficients(sampleRate: sampleRate)
         guard !coefficients.isEmpty else { return 0 }
-        let peak = Self.analysisFrequencies.map { frequency in
+        // The fixed grid can miss a narrow peak, so also look at every band's own centre.
+        let centres = bands.filter { !$0.isNeutral }.map { min(max($0.frequency, 20), 20_000) }
+        let peak = (Self.analysisFrequencies + centres).map { frequency in
             coefficients.reduce(1.0) { $0 * $1.magnitude(at: frequency, sampleRate: sampleRate) }
         }.max() ?? 1
         return max(0, Decibels.fromLinear(peak))
     }
 
-    /// The preamp actually applied, in dB.
+    /// The preamp actually applied, in dB: 0 with automatic headroom, else the manual one.
     public var effectivePreamp: Double {
-        isAutoPreampEnabled ? -maxBandBoost() : preamp
+        isAutoPreampEnabled ? 0 : preamp
     }
 
     public var preampLinear: Double { Decibels.toLinear(effectivePreamp) }
@@ -108,6 +121,12 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
     /// Coefficients for all bands that actually change the signal.
     public func activeCoefficients(sampleRate: Double) -> [BiquadCoefficients] {
         bands.filter { !$0.isNeutral }.map { $0.coefficients(sampleRate: sampleRate) }
+    }
+
+    /// Coefficients for the audio chain: one per band, neutral ones included, so every band keeps its filter slot
+    /// (and its filter memory) while its gain moves through 0 dB.
+    public func processingCoefficients(sampleRate: Double) -> [BiquadCoefficients] {
+        bands.map { $0.coefficients(sampleRate: sampleRate) }
     }
 
     /// Combined response (preamp + bands) in dB at each frequency. Computes coefficients once.
@@ -123,9 +142,12 @@ public struct EqualizerSettings: Codable, Hashable, Sendable {
         responseDB(at: [frequency], sampleRate: sampleRate)[0]
     }
 
+    /// Switches to a built-in preset: only its bands change the sound (automatic headroom back on, no preamp left
+    /// over from a manual setting or an AutoEq import).
     public mutating func apply(_ preset: EqualizerPreset) {
         bands = Self.graphicBands(gains: preset.gains)
         preamp = preset.preamp
+        isAutoPreampEnabled = true
         presetName = preset.name
     }
 

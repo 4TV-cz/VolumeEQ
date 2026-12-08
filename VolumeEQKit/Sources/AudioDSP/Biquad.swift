@@ -90,6 +90,15 @@ public struct BiquadCoefficients: Equatable, Sendable {
         self.init(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
     }
 
+    /// Constant 0 dB peak gain band-pass (RBJ cookbook), used to measure the level of one frequency band.
+    public static func bandPass(frequency: Double, q: Double, sampleRate: Double) -> BiquadCoefficients {
+        let f0 = min(max(frequency, 1), sampleRate * 0.49)
+        let w0 = 2 * Double.pi * f0 / sampleRate
+        let alpha = sin(w0) / (2 * max(q, 0.01))
+        let a0 = 1 + alpha
+        return BiquadCoefficients(b0: alpha / a0, b1: 0, b2: -alpha / a0, a1: -2 * cos(w0) / a0, a2: (1 - alpha) / a0)
+    }
+
     /// Linear magnitude of the transfer function at `frequency`.
     public func magnitude(at frequency: Double, sampleRate: Double) -> Double {
         let w = 2 * Double.pi * frequency / sampleRate
@@ -117,5 +126,17 @@ public struct BiquadState: Sendable {
         z1 = c.b1 * x - c.a1 * y + z2
         z2 = c.b2 * x - c.a2 * y
         return y
+    }
+
+    /// Clears memory that went non-finite and flushes values in or near the denormal range to zero.
+    @inline(__always)
+    public mutating func sanitize() {
+        if !z1.isFinite || !z2.isFinite {
+            z1 = 0
+            z2 = 0
+            return
+        }
+        if abs(z1) < 1e-20 { z1 = 0 }
+        if abs(z2) < 1e-20 { z2 = 0 }
     }
 }

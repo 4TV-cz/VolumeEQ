@@ -62,15 +62,18 @@ import Testing
 }
 
 @Suite struct HeadroomTests {
-    @Test func autoPreampCancelsLargestBoost() throws {
+    @Test func automaticHeadroomKeepsThePreampAtZero() throws {
         var eq = EqualizerSettings(isEnabled: true)
         eq.apply(try #require(EqualizerPreset.named("Bass Boost")))
         #expect(eq.isAutoPreampEnabled)
-        let boost = eq.maxBandBoost()
-        #expect(boost > 6)
-        #expect(abs(eq.effectivePreamp + boost) < 1e-9)
-        let curve = eq.responseDB(at: (0...200).map { 20 * pow(1_000, Double($0) / 200) })
-        #expect(curve.max()! < 0.05) // never boosts above unity
+        #expect(eq.effectivePreamp == 0)
+        #expect(eq.maxBandBoost() > 6) // the bands overlap: more than the +6 dB top band
+        // The curve: the bass is raised, the rest stays at 0 dB.
+        #expect(eq.responseDB(at: 40) > 6)
+        // (The +2 dB band at 250 Hz still reaches +0.1 dB at 1 kHz; from 2 kHz up it is flat.)
+        for frequency in [2_000.0, 4_000, 16_000] {
+            #expect(abs(eq.responseDB(at: frequency)) < 0.05)
+        }
     }
 
     @Test func cutsOnlyCurveNeedsNoPreamp() throws {
@@ -115,8 +118,8 @@ import Testing
     @Test func parsesPreampAndEnabledFilters() throws {
         let eq = try AutoEqImport.parse(sample, name: "HD 650")
         #expect(eq.isEnabled)
-        #expect(!eq.isAutoPreampEnabled)
-        #expect(eq.preamp == -6.2)
+        #expect(eq.isAutoPreampEnabled) // only the bands change the sound...
+        #expect(eq.preamp == -6.2) // ...the file's preamp is kept for when automatic headroom is switched off
         #expect(eq.presetName == "HD 650")
         #expect(eq.bands.map(\.type) == [.lowShelf, .peaking, .highShelf]) // OFF filter skipped
         #expect(eq.bands[1] == EqualizerBand(type: .peaking, frequency: 2_600, gain: -3.1, q: 1.41))

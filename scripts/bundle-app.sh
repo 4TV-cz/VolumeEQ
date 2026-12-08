@@ -6,6 +6,9 @@
 #   SIGN_IDENTITY=- scripts/bundle-app.sh         # force ad-hoc signing
 #   SIGN_IDENTITY="Developer ID Application: Company (TEAMID)" scripts/bundle-app.sh   # for notarization
 #
+# Settings → About shows the build number (BUILD_NUMBER, default: the git commit count, stamped into CFBundleVersion)
+# and the release date (RELEASE_DATE, default: now, ISO 8601 UTC, stamped into VolumeEQReleaseDate).
+#
 # By default it signs with the shared local identity from ../_cert (see ../_cert/README.md), so the System Audio
 # Recording and Accessibility permissions survive rebuilds. Without it, it falls back to ad-hoc signing, and macOS
 # asks for the permissions again after every rebuild.
@@ -30,6 +33,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp "$PACKAGE_DIR/Resources/Info.plist" "$APP/Contents/Info.plist"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
+RELEASE_DATE="${RELEASE_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+plutil -replace CFBundleVersion -string "$BUILD_NUMBER" "$APP/Contents/Info.plist"
+plutil -replace VolumeEQReleaseDate -string "$RELEASE_DATE" "$APP/Contents/Info.plist"
+echo "▸ Build $BUILD_NUMBER, released $RELEASE_DATE"
 # SwiftPM resource bundles (none yet) would be copied into Contents/Resources here.
 find "$BIN_DIR" -maxdepth 1 -name "*.bundle" -exec cp -R {} "$APP/Contents/Resources/" \;
 

@@ -2,7 +2,7 @@ import AudioDevices
 import AudioTaps
 import SwiftUI
 
-/// The panel shown from the menu bar icon.
+/// The menu bar panel: what drops down from the menu bar icon (docs/screens.md).
 struct MenuBarContentView: View {
     @Environment(MixerModel.self) private var model
 
@@ -34,12 +34,30 @@ struct MenuBarContentView: View {
 
     private var footer: some View {
         HStack {
-            Button("Settings…") { SettingsView.present(model: model) }
+            FooterIconButton(symbol: "gearshape", label: "Settings…") { SettingsView.present(model: model) }
             Spacer()
-            Button("Quit VolumeEQ") { NSApp.terminate(nil) }
+            FooterIconButton(symbol: "rectangle.portrait.and.arrow.right", label: "Quit VolumeEQ") { NSApp.terminate(nil) }
+        }
+    }
+}
+
+/// Icon-only footer button; the label is the tooltip and the VoiceOver name.
+struct FooterIconButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .font(.callout)
+        .foregroundStyle(.secondary)
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -136,20 +154,16 @@ struct OutputEqualizerRow: View {
                         model.setEqualizer(updated, for: target)
                     }
                 )) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Output EQ")
-                        Text(device.name)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    // The device's name is already in the output picker right above.
+                    Text("Output EQ")
                 }
+                .help("Equalizer for everything played on \(device.name)")
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 Spacer(minLength: 8)
                 EqualizerPresetMenu(target: target, style: .panel)
                     .opacity(equalizer.isEnabled ? 1 : 0.6)
-                Button("Edit…") { EqualizerView.present(target, model: model) }
+                Button("Edit…") { EqualizerView.present(.currentOutput, model: model) }
                     .buttonStyle(.borderless)
             }
             if let error = model.tapErrors[TapCoordinator.systemKey] {
@@ -159,8 +173,20 @@ struct OutputEqualizerRow: View {
     }
 }
 
+/// Layout limits the panel controller sets for the content (absent outside the menu bar panel).
+@MainActor @Observable
+final class PanelLayout {
+    /// The apps list never grows beyond this (lower on short screens).
+    var appsMaxHeight = AppsSection.maxHeight
+    /// The apps list's current height, as laid out.
+    var appsHeight: CGFloat = 0
+}
+
 struct AppsSection: View {
+    static let maxHeight: CGFloat = 360
+
     @Environment(MixerModel.self) private var model
+    @Environment(PanelLayout.self) private var layout: PanelLayout?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -178,8 +204,9 @@ struct AppsSection: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .frame(maxHeight: layout?.appsMaxHeight ?? Self.maxHeight)
                 .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { layout?.appsHeight = $0 }
             }
         }
     }

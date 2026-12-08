@@ -97,7 +97,12 @@ enum CLI {
             try device.setVolume(percent / 100, role.direction)
         }
         guard let value = device.volume(role.direction) else { throw CLIError("\(device.name) has no volume control.") }
-        print("\(device.name): \(Int((value * 100).rounded()))%")
+        var line = "\(device.name): \(Int((value * 100).rounded()))%"
+        if role.direction == .output, let gain = device.hardwareOutputGain() {
+            let describe = { (g: Float) in g > 0 ? String(format: "%.1f dB", 20 * log10(g)) : "silent" }
+            line += "  (device gain L \(describe(gain.left)) / R \(describe(gain.right)))"
+        }
+        print(line)
     }
 
     static func mute(_ arguments: [String]) throws {
@@ -207,7 +212,11 @@ enum CLI {
                 throw CLIError("No audio client with bundle id \(bundleID). Start playback, then run `volumectl apps`.")
             }
             name = app.name
-            target = .processes(app.processObjectIDs)
+            // volumectl itself belongs to the terminal app that started it: never tap our own output.
+            let own = AudioProcessList.currentProcessObjectID
+            let processes = app.processObjectIDs.filter { $0 != own }
+            guard !processes.isEmpty else { throw CLIError("\(app.name) has no audio processes besides volumectl.") }
+            target = .processes(processes)
         }
 
         let processor = AudioProcessor(parameters: parameters)

@@ -6,13 +6,14 @@ import CoreAudio
 final class StereoBufferBridge: @unchecked Sendable {
     static let capacity = 4096
 
-    /// Number of leading input channels to skip (the output device's own inputs, if any).
-    let inputChannelOffset: Int
+    /// Index of the first input buffer to read: the aggregate's input lists the output device's own input streams
+    /// (if any) before the tap's.
+    let firstInputBuffer: Int
     private let left: UnsafeMutablePointer<Float>
     private let right: UnsafeMutablePointer<Float>
 
-    init(inputChannelOffset: Int) {
-        self.inputChannelOffset = inputChannelOffset
+    init(firstInputBuffer: Int) {
+        self.firstInputBuffer = firstInputBuffer
         left = .allocate(capacity: Self.capacity)
         left.initialize(repeating: 0, count: Self.capacity)
         right = .allocate(capacity: Self.capacity)
@@ -32,7 +33,10 @@ final class StereoBufferBridge: @unchecked Sendable {
     ) {
         let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         let outputs = UnsafeMutableAudioBufferListPointer(output)
-        let frames = Self.frameCount(outputs)
+        // The tap's input decides how much audio there is (writing clamps to each output buffer); without output
+        // buffers the meters and the silence watchdog would otherwise see nothing.
+        let inputFrames = Self.frameCount(inputs, from: firstInputBuffer)
+        let frames = inputFrames > 0 ? inputFrames : Self.frameCount(outputs)
         if !writesOutput {
             // Listen-only: contribute silence to the device, keep metering the input.
             for buffer in outputs where buffer.mData != nil {
@@ -49,8 +53,8 @@ final class StereoBufferBridge: @unchecked Sendable {
         }
     }
 
-    private static func frameCount(_ buffers: UnsafeMutableAudioBufferListPointer) -> Int {
-        for buffer in buffers where buffer.mNumberChannels > 0 && buffer.mData != nil {
+    private static func frameCount(_ buffers: UnsafeMutableAudioBufferListPointer, from first: Int = 0) -> Int {
+        for (index, buffer) in buffers.enumerated() where index >= first && buffer.mNumberChannels > 0 && buffer.mData != nil {
             return Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * Int(buffer.mNumberChannels))
         }
         return 0
@@ -61,14 +65,14 @@ final class StereoBufferBridge: @unchecked Sendable {
         right.update(repeating: 0, count: count)
         var foundLeft = false, foundRight = false
         var channelBase = 0
-        for buffer in buffers {
+        for (index, buffer) in buffers.enumerated() where index >= firstInputBuffer {
             let channels = Int(buffer.mNumberChannels)
             defer { channelBase += channels }
             guard channels > 0, let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let available = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * channels) - start
             let frames = min(count, max(0, available))
             for channel in 0..<channels {
-                let logical = channelBase + channel - inputChannelOffset
+                let logical = channelBase + channel
                 guard logical == 0 || logical == 1 else { continue }
                 let destination = logical == 0 ? left : right
                 for frame in 0..<frames {

@@ -1,3 +1,4 @@
+import AudioDSP
 import Foundation
 import Observation
 
@@ -17,11 +18,13 @@ struct StereoLevel: Equatable, Sendable {
 @Observable
 final class LevelMeters {
     /// How fast the bars fall after a peak, like a hardware peak meter.
-    static let releaseDecibelsPerSecond: Float = 20
+    nonisolated static let releaseDecibelsPerSecond: Float = 20
     /// Meter scale: everything at or below this reads as empty.
-    static let floorDecibels: Double = -40
+    nonisolated static let floorDecibels: Double = -40
 
     private(set) var levels: [String: StereoLevel] = [:]
+    /// The live analyzer of each open equalizer editor.
+    private(set) var spectra: [EqualizerTarget: SpectrumDisplay] = [:]
 
     /// - Parameter peaks: newest peak per key; keys without a reading are dropped.
     /// - Parameter elapsed: seconds since the previous update, for the release.
@@ -42,14 +45,37 @@ final class LevelMeters {
         if !levels.isEmpty { levels = [:] }
     }
 
-    /// Maps a linear peak to 0…1 on the meter's dB scale (−40 dBFS … 0 dBFS).
-    static func displayFraction(_ level: Float) -> Double {
-        guard level > 0 else { return 0 }
-        let decibels = 20 * log10(Double(level))
-        return min(max((decibels - floorDecibels) / -floorDecibels, 0), 1)
+    func updateSpectrum(_ target: EqualizerTarget, reading: AudioProcessor.Spectrum, frequencies: [Double],
+                        elapsed: TimeInterval) {
+        var display = spectra[target].flatMap { $0.frequencies == frequencies ? $0 : nil }
+            ?? SpectrumDisplay(frequencies: frequencies)
+        display.update(with: reading, elapsed: elapsed)
+        if display != spectra[target] { spectra[target] = display }
     }
 
-    private static func settle(_ value: Float) -> Float {
+    func resetStatistics(_ target: EqualizerTarget) {
+        spectra[target]?.resetStatistics()
+    }
+
+    /// Drops the displays of every target but these.
+    func retainSpectra(_ targets: Set<EqualizerTarget>) {
+        if spectra.keys.contains(where: { !targets.contains($0) }) {
+            spectra = spectra.filter { targets.contains($0.key) }
+        }
+    }
+
+    func clearSpectrum(_ target: EqualizerTarget) {
+        if spectra[target] != nil { spectra[target] = nil }
+    }
+
+    /// Maps a linear peak to 0…1 on a dB scale from `floor` to 0 dBFS (default −40 dBFS).
+    nonisolated static func displayFraction(_ level: Float, floor: Double = floorDecibels) -> Double {
+        guard level > 0 else { return 0 }
+        let decibels = 20 * log10(Double(level))
+        return min(max((decibels - floor) / -floor, 0), 1)
+    }
+
+    nonisolated private static func settle(_ value: Float) -> Float {
         value < 0.0005 ? 0 : value // below −66 dBFS
     }
 }

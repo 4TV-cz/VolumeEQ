@@ -14,14 +14,51 @@ enum EqualizerTarget: Hashable {
     var title: String {
         switch self {
         case .device(_, let name): "\(name) — Output EQ"
-        case .app(_, let name): "\(name) — Equalizer"
+        case .app(_, let name): "\(name) — App EQ"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .device(_, let name), .app(_, let name): name
+        }
+    }
+
+    /// What the equalizer applies to, in a few words.
+    var scope: String {
+        switch self {
+        case .device: "Output EQ · everything on this device"
+        case .app: "App EQ"
+        }
+    }
+}
+
+/// What an equalizer editor window edits. The output editor follows the current output device: switching outputs
+/// (in the panel, in System Settings, by plugging in headphones) switches the open editor to that device's EQ,
+/// spectrum and pan. Each device keeps its own EQ.
+enum EditorSubject: Hashable {
+    case currentOutput
+    case app(bundleID: String, name: String)
+
+    init(_ target: EqualizerTarget) {
+        switch target {
+        case .device: self = .currentOutput
+        case .app(let bundleID, let name): self = .app(bundleID: bundleID, name: name)
         }
     }
 
     var windowID: String {
         switch self {
-        case .device(let uid, _): "eq.device.\(uid)"
+        case .currentOutput: "eq.output"
         case .app(let bundleID, _): "eq.app.\(bundleID)"
+        }
+    }
+
+    /// The target it stands for with this default output; nil = there is no output device.
+    func target(defaultOutput: (uid: String, name: String)?) -> EqualizerTarget? {
+        switch self {
+        case .currentOutput: defaultOutput.map { .device(uid: $0.uid, name: $0.name) }
+        case .app(let bundleID, let name): .app(bundleID: bundleID, name: name)
         }
     }
 }
@@ -54,11 +91,13 @@ final class MixerModel {
     private(set) var customPresets: [CustomPreset]
     private(set) var tapErrors: [String: String] = [:]
     private(set) var permission: AudioCapturePermission.Status = .unknown
-    /// UI state: app rows whose detail area is open (kept while the menu panel is closed).
+    /// UI state: app rows whose detail area is open (kept while the menu bar panel is closed).
     private(set) var expandedApps: Set<String> = []
 
     // MARK: Volume keys
     private(set) var volumeKeysEnabled: Bool
+    /// Keep the menu bar panel open while an equalizer editor is open.
+    private(set) var keepsPanelOpenWhileEditing: Bool
     private(set) var accessibilityTrusted = VolumeKeyMonitor.isTrusted
 
     /// Live levels for the UI (separate object, so meter updates don't re-render everything).
@@ -81,6 +120,8 @@ final class MixerModel {
     @ObservationIgnored private var processingRoutes: [String: TapCoordinator.Route] = [:]
     @ObservationIgnored private let store: SettingsStore
     @ObservationIgnored private var systemListeners: [AudioPropertyListener] = []
+    /// The visible devices at the last reload (see `deviceListChanged`).
+    @ObservationIgnored private var knownDevices: [AudioDevice] = []
     @ObservationIgnored private var volumeListeners: [AudioPropertyListener] = []
     @ObservationIgnored private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
     @ObservationIgnored private var housekeepingTimer: Timer?
@@ -95,6 +136,17 @@ final class MixerModel {
     @ObservationIgnored private var logPeaks: [String: AudioProcessor.Meters] = [:]
     @ObservationIgnored private var lastWatchdogTick = Date()
     @ObservationIgnored private var lastMeterTick = Date()
+    /// Gain the default output's own volume control applies after VolumeEQ's taps (1 for software volume, which is
+    /// already applied inside the tap). The output meter is scaled by it so it follows the Output slider and mute.
+    @ObservationIgnored private var outputPostGain = StereoLevel(left: 1, right: 1)
+    /// Equalizer editors currently on screen; each gets live per-band levels.
+    /// Open equalizer editors; `editorTargets` is what they show now.
+    @ObservationIgnored private var visibleEditors: Set<EditorSubject> = []
+
+    private var editorTargets: Set<EqualizerTarget> { Set(visibleEditors.compactMap { target(for: $0) }) }
+    /// Which processor feeds each open editor's band meters, and with which bands.
+    /// Processors whose analyzer runs for an open equalizer editor.
+    @ObservationIgnored private var analyzedProcessors: [ObjectIdentifier: AudioProcessor] = [:]
     @ObservationIgnored private var lastLogTick = Date()
     @ObservationIgnored private lazy var volumeKeys = VolumeKeyMonitor { [weak self] key, fine in
         self?.handleVolumeKey(key, fineStep: fine) ?? false
@@ -107,13 +159,18 @@ final class MixerModel {
         deviceSettings = store.deviceSettings
         customPresets = store.customPresets
         volumeKeysEnabled = store.volumeKeysEnabled
+        keepsPanelOpenWhileEditing = store.keepPanelOpenWhileEditing
+    }
+
+    func setKeepsPanelOpenWhileEditing(_ enabled: Bool) {
+        keepsPanelOpenWhileEditing = enabled
+        store.keepPanelOpenWhileEditing = enabled
     }
 
     func start() {
         monitors.teardownDelay = .seconds(15) // reopening the menu soon after reuses them
         installSystemListeners()
         reloadDevices()
-        migrateLegacySystemEqualizer()
         reloadProcesses()
         refreshPermission()
         if volumeKeysEnabled { volumeKeys.start() }
@@ -129,6 +186,10 @@ final class MixerModel {
                 self?.coordinator.removeAll()
                 self?.monitors.removeAll()
             }
+        }
+        // An editor or Settings closed: save what was changed in it.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.store.flush() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -236,8 +297,24 @@ final class MixerModel {
     }
 
     func setBalance(_ balance: Double, for app: AudioApp) {
-        let snapped = abs(balance) < 0.05 ? 0 : balance
-        updateSettings(app.bundleID) { $0.balance = snapped }
+        setBalance(balance, for: .app(bundleID: app.bundleID, name: app.name))
+    }
+
+    /// The balance of an app, or of everything played on an output device.
+    func balance(for target: EqualizerTarget) -> Double {
+        switch target {
+        case .device(let uid, _): deviceSettings[uid]?.balance ?? 0
+        case .app(let bundleID, _): appSettings[bundleID]?.balance ?? 0
+        }
+    }
+
+    func setBalance(_ balance: Double, for target: EqualizerTarget) {
+        let value = balance.isFinite ? min(max(balance, -1), 1) : 0
+        let snapped = abs(value) < 0.05 ? 0 : value
+        switch target {
+        case .device(let uid, _): updateDeviceSettings(uid) { $0.balance = snapped }
+        case .app(let bundleID, _): updateSettings(bundleID) { $0.balance = snapped }
+        }
     }
 
     func setOutputDevice(_ uid: String?, for app: AudioApp) {
@@ -277,6 +354,22 @@ final class MixerModel {
     /// The EQ target for the current default output device.
     var defaultOutputTarget: EqualizerTarget? {
         defaultOutput.map { .device(uid: $0.uid, name: $0.name) }
+    }
+
+    /// What an editor window edits right now.
+    func target(for subject: EditorSubject) -> EqualizerTarget? {
+        subject.target(defaultOutput: defaultOutput.map { ($0.uid, $0.name) })
+    }
+
+    /// The editor a `volumeeq://equalizer` request asks for: an app's (named as listed, else as installed), or the
+    /// current output's.
+    func subject(for request: EditorRequest) -> EditorSubject {
+        guard let bundleID = request.bundleID else { return .currentOutput }
+        let name = allApps.first { $0.bundleID == bundleID }?.name
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
+            ?? bundleID
+        return .app(bundleID: bundleID, name: name)
     }
 
     func equalizer(for target: EqualizerTarget) -> EqualizerSettings {
@@ -331,7 +424,23 @@ final class MixerModel {
 
     // MARK: - Meters (single reader of the processors' peak meters)
 
-    /// The menu panel is open: update meters at 30 Hz, otherwise once a second for the watchdog only.
+    /// An equalizer editor window appeared or went away: its band meters need a level source while visible.
+    func setEditorVisible(_ subject: EditorSubject, _ visible: Bool) {
+        if visible {
+            guard visibleEditors.insert(subject).inserted else { return }
+        } else {
+            guard visibleEditors.remove(subject) != nil else { return }
+            syncAnalyzers()
+            meters.retainSpectra(editorTargets)
+        }
+        scheduleMeterTimer()
+        reconcileMonitors()
+    }
+
+    /// Meters are needed by the menu bar panel or by an open equalizer editor.
+    private var metersActive: Bool { metersVisible || !visibleEditors.isEmpty }
+
+    /// The menu bar panel is open: update meters at 30 Hz, otherwise once a second for the watchdog only.
     func setMetersVisible(_ visible: Bool) {
         guard visible != metersVisible else { return }
         metersVisible = visible
@@ -343,12 +452,22 @@ final class MixerModel {
     /// While the menu is open, every playing app and the output get a level reading: processed ones from their
     /// processing tap, the rest from a listen-only monitor tap.
     private func reconcileMonitors() {
-        guard metersVisible, permission != .denied, let defaultUID = defaultOutput?.uid else {
+        guard metersActive, permission != .denied, let defaultUID = defaultOutput?.uid else {
             monitors.apply([:])
             return
         }
+        let editedDevices = Set(editorTargets.compactMap { target -> String? in
+            if case .device(let uid, _) = target { return uid }
+            return nil
+        })
+        let editedApps = Set(editorTargets.compactMap { target -> String? in
+            if case .app(let bundleID, _) = target { return bundleID }
+            return nil
+        })
         var routes: [String: TapCoordinator.Route] = [:]
-        if processingRoutes[TapCoordinator.systemKey] == nil, let ownProcess = AudioProcessList.currentProcessObjectID {
+        if processingRoutes[TapCoordinator.systemKey] == nil,
+           metersVisible || editedDevices.contains(defaultUID),
+           let ownProcess = AudioProcessList.currentProcessObjectID {
             // Everything headed to the output except VolumeEQ's own (already metered) per-app streams.
             let processed = processingRoutes.values.flatMap { route -> [AudioObjectID] in
                 if case .processes(let ids) = route.target { return ids }
@@ -361,7 +480,8 @@ final class MixerModel {
                 mode: .monitor
             )
         }
-        for app in apps where app.isPlaying && processingRoutes[app.bundleID] == nil {
+        for app in allApps where app.isPlaying && processingRoutes[app.bundleID] == nil
+            && ((metersVisible && apps.contains { $0.bundleID == app.bundleID }) || editedApps.contains(app.bundleID)) {
             routes[app.bundleID] = TapCoordinator.Route(
                 name: "VolumeEQ Meter \(app.name)",
                 target: .processes(app.processObjectIDs),
@@ -379,7 +499,7 @@ final class MixerModel {
 
     private func scheduleMeterTimer() {
         meterTimer?.invalidate()
-        meterTimer = Self.makeTimer(interval: metersVisible ? 1.0 / 30 : 1) { [weak self] in self?.pollMeters() }
+        meterTimer = Self.makeTimer(interval: metersActive ? 1.0 / 30 : 1) { [weak self] in self?.pollMeters() }
     }
 
     /// A repeating main-thread timer that also fires while the user drags a slider.
@@ -406,8 +526,12 @@ final class MixerModel {
             logPeaks["monitor " + key] = (logPeaks["monitor " + key] ?? .silent).merged(with: reading)
         }
         let now = Date()
+        let meterElapsed = now.timeIntervalSince(lastMeterTick)
         if metersVisible {
-            meters.update(displayLevels(readings, monitorReadings), elapsed: now.timeIntervalSince(lastMeterTick))
+            meters.update(displayLevels(readings, monitorReadings), elapsed: meterElapsed)
+        }
+        if !visibleEditors.isEmpty {
+            updateSpectra(elapsed: meterElapsed)
         }
         lastMeterTick = now
 
@@ -430,6 +554,71 @@ final class MixerModel {
         }
     }
 
+    /// Feeds each open equalizer editor's spectrum from the taps that carry its audio: the processing tap if there
+    /// is one (so it shows the EQ's effect), otherwise a listen-only monitor.
+    private func updateSpectra(elapsed: TimeInterval) {
+        let sources = syncAnalyzers()
+        // One read per processor (reading resets it), shared by every editor it feeds.
+        var readings: [ObjectIdentifier: AudioProcessor.Spectrum] = [:]
+        for (id, processor) in analyzedProcessors {
+            let spectrum = processor.consumeSpectrum()
+            if spectrum.left.count == AudioProcessor.analyzerFrequencies.count { readings[id] = spectrum }
+        }
+        let targets = editorTargets
+        meters.retainSpectra(targets) // an output editor that moved to another device drops the old one's display
+        for target in targets {
+            let processors = sources[target] ?? []
+            guard !processors.isEmpty else {
+                meters.clearSpectrum(target)
+                continue
+            }
+            let reading = processors.compactMap { readings[ObjectIdentifier($0)] }
+                .reduce(AudioProcessor.Spectrum.empty) { $0.merged(with: $1) }
+            guard !reading.left.isEmpty else { continue } // the band layout isn't picked up yet
+            meters.updateSpectrum(target, reading: reading, frequencies: AudioProcessor.analyzerFrequencies, elapsed: elapsed)
+        }
+    }
+
+    /// Runs the analyzer on exactly the processors the open editors need; returns them per editor.
+    @discardableResult
+    private func syncAnalyzers() -> [EqualizerTarget: [AudioProcessor]] {
+        var sources: [EqualizerTarget: [AudioProcessor]] = [:]
+        var needed: [ObjectIdentifier: AudioProcessor] = [:]
+        for target in editorTargets {
+            let processors = analyzerProcessors(for: target)
+            sources[target] = processors
+            for processor in processors { needed[ObjectIdentifier(processor)] = processor }
+        }
+        for (id, processor) in analyzedProcessors where needed[id] == nil {
+            processor.setAnalyzerBands([])
+        }
+        for (id, processor) in needed where analyzedProcessors[id] == nil {
+            processor.setAnalyzerBands(AudioProcessor.analyzerFrequencies, q: AudioProcessor.analyzerQ)
+        }
+        analyzedProcessors = needed
+        return sources
+    }
+
+    /// The taps that carry a target's audio. A device: everything else on it (output tap or monitor, only for the
+    /// default output) plus every app that has its own tap playing to it.
+    private func analyzerProcessors(for target: EqualizerTarget) -> [AudioProcessor] {
+        switch target {
+        case .device(let uid, _):
+            var processors: [AudioProcessor] = []
+            if uid == defaultOutput?.uid,
+               let processor = coordinator.processor(for: TapCoordinator.systemKey) ?? monitors.processor(for: Self.outputMonitorKey) {
+                processors.append(processor)
+            }
+            for (key, route) in processingRoutes.sorted(by: { $0.key < $1.key })
+            where key != TapCoordinator.systemKey && route.outputDeviceUID == uid {
+                if let processor = coordinator.processor(for: key) { processors.append(processor) }
+            }
+            return processors
+        case .app(let bundleID, _):
+            return [coordinator.processor(for: bundleID) ?? monitors.processor(for: bundleID)].compactMap { $0 }
+        }
+    }
+
     /// Per-app levels (processing tap, else monitor) and the output level (loudest of everything playing on the
     /// default output), keyed for `LevelMeters`.
     private func displayLevels(
@@ -447,7 +636,11 @@ final class MixerModel {
             if let reading = readings[key] { output = (output ?? .silent).merged(with: reading) }
         }
         if let output {
-            display[TapCoordinator.systemKey] = StereoLevel(left: output.outputLeft, right: output.outputRight)
+            // Measured before the device's own volume; show what actually reaches the speakers.
+            display[TapCoordinator.systemKey] = StereoLevel(
+                left: output.outputLeft * outputPostGain.left,
+                right: output.outputRight * outputPostGain.right
+            )
         }
         return display
     }
@@ -506,7 +699,7 @@ final class MixerModel {
     private func installSystemListeners() {
         let system = AudioObject.system
         systemListeners = [
-            listen(system, AudioObject.address(kAudioHardwarePropertyDevices)) { $0.reloadDevices() },
+            listen(system, AudioObject.address(kAudioHardwarePropertyDevices)) { $0.deviceListChanged() },
             listen(system, AudioObject.address(kAudioHardwarePropertyDefaultOutputDevice)) { $0.reloadDevices() },
             listen(system, AudioObject.address(kAudioHardwarePropertyDefaultInputDevice)) { $0.reloadDevices() },
             listen(system, AudioObject.address(kAudioHardwarePropertyProcessObjectList)) { $0.scheduleProcessReload() },
@@ -529,8 +722,16 @@ final class MixerModel {
         reloadProcesses()
     }
 
-    func reloadDevices() {
+    /// Every tap adds and later removes a private aggregate device. Only a change in the visible devices needs a
+    /// reload (and a reconcile of all taps).
+    private func deviceListChanged() {
         let devices = AudioSystem.devices()
+        guard devices != knownDevices else { return }
+        reloadDevices(devices)
+    }
+
+    func reloadDevices(_ devices: [AudioDevice] = AudioSystem.devices()) {
+        knownDevices = devices
         outputDevices = devices.filter(\.hasOutput)
         inputDevices = devices.filter(\.hasInput)
         softwareVolumeDevices = Set(outputDevices.filter { !$0.canSetVolume(.output) }.map(\.uid))
@@ -538,6 +739,7 @@ final class MixerModel {
         let inputID = try? AudioSystem.defaultDeviceID(.input)
         defaultOutput = outputDevices.first { $0.id == outputID }
         defaultInput = inputDevices.first { $0.id == inputID }
+        migrateLegacySystemEqualizer()
         installVolumeListeners()
         refreshVolumes()
         reconcileTaps()
@@ -566,6 +768,13 @@ final class MixerModel {
             outputUsesSoftwareVolume = false
             outputVolume = defaultOutput?.volume(.output) ?? 0
             outputMuted = defaultOutput?.isMuted(.output) ?? false
+        }
+        if outputUsesSoftwareVolume {
+            outputPostGain = StereoLevel(left: 1, right: 1)
+        } else if let gain = defaultOutput?.hardwareOutputGain() {
+            outputPostGain = StereoLevel(left: gain.left, right: gain.right)
+        } else {
+            outputPostGain = StereoLevel(left: 1, right: 1)
         }
         inputVolume = defaultInput?.volume(.input) ?? 0
         inputMuted = defaultInput?.isMuted(.input) ?? false
@@ -642,12 +851,21 @@ final class MixerModel {
     }
 
     /// Version 0.1 had one system-wide EQ; it becomes the EQ of the current default output device.
+    /// Kept until there is a default output to give it to.
     private func migrateLegacySystemEqualizer() {
-        guard let legacy = store.takeLegacySystemEqualizer(), let uid = defaultOutput?.uid,
-              deviceSettings[uid]?.equalizer == nil || deviceSettings[uid]?.equalizer == EqualizerSettings()
-        else { return }
-        log.notice("Migrated the system EQ to output device \(uid, privacy: .public)")
-        updateDeviceSettings(uid) { $0.equalizer = legacy }
+        guard let legacy = store.legacySystemEqualizer, let uid = defaultOutput?.uid else { return }
+        if deviceSettings[uid]?.equalizer == nil || deviceSettings[uid]?.equalizer == EqualizerSettings() {
+            updateDeviceSettings(uid) { $0.equalizer = legacy }
+            log.notice("Migrated the system EQ to output device \(uid, privacy: .public)")
+        } else {
+            log.notice("Dropped the old system EQ: output device \(uid, privacy: .public) already has one")
+        }
+        store.removeLegacySystemEqualizer()
+    }
+
+    /// Writes pending settings now (the panel or a window closed).
+    func saveSettings() {
+        store.flush()
     }
 
     // MARK: - Taps
@@ -657,7 +875,8 @@ final class MixerModel {
         var equalizer: EqualizerSettings?
         var gain = 1.0
         var isMuted = false
-        var needsTap: Bool { equalizer != nil || abs(gain - 1) > 0.001 || isMuted }
+        var balance = 0.0
+        var needsTap: Bool { equalizer != nil || abs(gain - 1) > 0.001 || isMuted || abs(balance) > 0.001 }
     }
 
     private func outputChain(for uid: String) -> OutputChain {
@@ -666,7 +885,8 @@ final class MixerModel {
         return OutputChain(
             equalizer: settings.equalizer.isActive ? settings.equalizer : nil,
             gain: software ? settings.softwareVolume : 1,
-            isMuted: software && settings.softwareMuted
+            isMuted: software && settings.softwareMuted,
+            balance: settings.balance
         )
     }
 
@@ -696,15 +916,23 @@ final class MixerModel {
             var equalizers: [EqualizerSettings] = []
             if settings.equalizer.isActive { equalizers.append(settings.equalizer) }
             if let deviceEQ = chain.equalizer { equalizers.append(deviceEQ) }
+            let balance = ProcessorParameters.combinedBalance(settings.balance, chain.balance)
             routes[app.bundleID] = TapCoordinator.Route(
                 name: "VolumeEQ \(app.name)",
                 target: .processes(app.processObjectIDs),
                 outputDeviceUID: output,
                 parameters: ProcessorParameters(
-                    volume: settings.volume * chain.gain,
+                    volume: settings.volume * chain.gain * balance.gain,
                     isMuted: settings.isMuted || chain.isMuted,
-                    balance: settings.balance,
+                    balance: balance.balance,
                     equalizers: equalizers
+                ),
+                // Once the app's own settings are gone it sounds like the device chain; keep that while draining.
+                drainParameters: ProcessorParameters(
+                    volume: chain.gain,
+                    isMuted: chain.isMuted,
+                    balance: chain.balance,
+                    equalizers: chain.equalizer.map { [$0] } ?? []
                 )
             )
             tappedProcesses += app.processObjectIDs
@@ -723,6 +951,7 @@ final class MixerModel {
                     parameters: ProcessorParameters(
                         volume: chain.gain,
                         isMuted: chain.isMuted,
+                        balance: chain.balance,
                         equalizers: chain.equalizer.map { [$0] } ?? []
                     )
                 )
