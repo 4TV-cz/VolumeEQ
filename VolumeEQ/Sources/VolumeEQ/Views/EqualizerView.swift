@@ -53,6 +53,7 @@ struct EqualizerView: View {
 /// and the pan knob.
 private struct EqualizerEditor: View {
     @Environment(MixerModel.self) private var model
+    @Environment(EditorInteraction.self) private var interaction
     let target: EqualizerTarget
 
     var body: some View {
@@ -69,7 +70,7 @@ private struct EqualizerEditor: View {
                 ChartLegend(target: target)
                 faders(equalizer)
             }
-            .frame(width: max(620, CGFloat(equalizer.bands.count) * 56 + 70))
+            .frame(width: max(620, EqualizerMetrics.faderBankWidth(bands: equalizer.bands.count)))
             OutputStripView(target: target)
         }
     }
@@ -99,37 +100,41 @@ private struct EqualizerEditor: View {
 
     private func faders(_ equalizer: EqualizerSettings) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .bottom, spacing: EqualizerMetrics.bandSpacing) {
                 BandColumn(
                     label: "Pre",
                     detail: equalizer.isAutoPreampEnabled ? "auto" : nil,
+                    name: "Preamp",
                     value: binding({ $0.effectivePreamp }, { $0.setPreamp($1) }),
-                    range: EqualizerSettings.preampRange
+                    range: EqualizerSettings.preampRange,
+                    dragStart: interaction.drags.dragStart("preamp")
                 )
-                Rectangle().fill(StudioPalette.border).frame(width: 1).padding(.horizontal, 2)
+                Rectangle().fill(StudioPalette.border).frame(width: 1)
                 ForEach(equalizer.bands.indices, id: \.self) { index in
                     let band = equalizer.bands[index]
                     BandColumn(
                         label: Self.label(for: band.frequency),
                         detail: Self.detail(for: band.type),
+                        name: Self.spokenName(for: band.frequency),
                         // The layout can change under a live binding (AutoEq import ↔ preset): read safely.
                         value: binding({ $0.bands.indices.contains(index) ? $0.bands[index].gain : 0 },
                                        { $0.setGain($1, forBand: index) }),
                         range: EqualizerSettings.gainRange,
-                        isEditable: band.type.usesGain
+                        isEditable: band.type.usesGain,
+                        dragStart: interaction.drags.dragStart("band \(index)")
                     ) {
                         BandMeter(target: target, frequency: band.frequency)
-                            .frame(width: 7)
+                            .frame(width: EqualizerMetrics.meterWidth)
                     }
                 }
             }
-            .frame(height: 200)
+            .frame(height: EqualizerMetrics.faderBankHeight)
             .opacity(equalizer.isEnabled ? 1 : 0.5)
             Text("Drag a fader or a node on the curve · double-click either to reset it to 0 dB")
                 .font(.system(size: 10))
                 .foregroundStyle(StudioPalette.label)
         }
-        .padding(12)
+        .padding(EqualizerMetrics.padding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(StudioPalette.panel)
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -161,6 +166,11 @@ private struct EqualizerEditor: View {
         return "\(Int(frequency.rounded()))"
     }
 
+    /// "32 Hz band", "1 kHz band", "2.5 kHz band".
+    static func spokenName(for frequency: Double) -> String {
+        frequency >= 1_000 ? "\(label(for: frequency).dropLast()) kHz band" : "\(label(for: frequency)) Hz band"
+    }
+
     static func detail(for type: FilterType) -> String? {
         switch type {
         case .peaking: nil
@@ -172,39 +182,70 @@ private struct EqualizerEditor: View {
     }
 }
 
-/// One slider column: value, slider (with an optional live meter beside it), frequency label.
-struct BandColumn<Meter: View>: View {
+/// One channel of the fader bank, built like a channel of the menu bar panel: fader with its scale (and the band's
+/// live meter), level display, name.
+private struct BandColumn<Meter: View>: View {
+    /// On the name plate: "1k".
     let label: String
     var detail: String?
+    /// For VoiceOver: "1 kHz band".
+    let name: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     var isEditable = true
+    @Binding var dragStart: Double?
     @ViewBuilder var meter: Meter
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(String(format: "%+.1f", value))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
             HStack(spacing: 3) {
-                VerticalSlider(value: $value, range: range)
-                    .onTapGesture(count: 2) { value = 0 }
-                    .disabled(!isEditable)
+                ConsoleFader(
+                    position: FaderLaw.position(decibels: value, in: range), ticks: FaderLaw.equalizerTicks(in: range),
+                    dragStart: $dragStart, label: name, valueText: FaderLaw.label(decibels: value) + " dB",
+                    accessibilityStep: FaderLaw.equalizerStep / (range.upperBound - range.lowerBound),
+                    onReset: { set(0) }
+                ) { set(FaderLaw.decibels(at: $0, in: range)) }
+                .disabled(!isEditable)
                 meter
             }
-            Text(label)
-                .font(.caption.monospacedDigit())
-            Text(detail ?? " ")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            ConsoleReadout(text: FaderLaw.label(decibels: value))
+            VStack(spacing: 1) {
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+                Text(detail ?? " ")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(StudioPalette.label)
+            }
         }
-        .frame(width: Meter.self == EmptyView.self ? 40 : 50)
+        .frame(width: Meter.self == EmptyView.self ? EqualizerMetrics.preampWidth : EqualizerMetrics.bandWidth)
+    }
+
+    /// Every write reaches the audio engine, so only real changes are written.
+    private func set(_ decibels: Double) {
+        if decibels != value, isEditable { value = decibels }
     }
 }
 
 extension BandColumn where Meter == EmptyView {
-    init(label: String, detail: String? = nil, value: Binding<Double>, range: ClosedRange<Double>) {
-        self.init(label: label, detail: detail, value: value, range: range) { EmptyView() }
+    init(label: String, detail: String? = nil, name: String, value: Binding<Double>, range: ClosedRange<Double>,
+         dragStart: Binding<Double?>) {
+        self.init(label: label, detail: detail, name: name, value: value, range: range, dragStart: dragStart) { EmptyView() }
+    }
+}
+
+/// Sizes of the EQ editor's fader bank.
+enum EqualizerMetrics {
+    static let meterWidth: CGFloat = 8
+    static let preampWidth = ConsoleFader.scaleWidth + ConsoleFader.capWidth
+    static let bandWidth = preampWidth + 3 + meterWidth
+    static let bandSpacing: CGFloat = 7
+    static let padding: CGFloat = 12
+    static let faderBankHeight: CGFloat = 244
+
+    /// The bank with all its bands: Pre, the line, one column per band.
+    static func faderBankWidth(bands: Int) -> CGFloat {
+        2 * padding + preampWidth + bandSpacing + 1 + CGFloat(bands) * (bandSpacing + bandWidth)
     }
 }
 

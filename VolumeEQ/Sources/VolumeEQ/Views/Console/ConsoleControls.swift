@@ -50,15 +50,43 @@ enum FaderLaw {
     /// "0.0", "+6.0", "−12.5", "−∞".
     static func decibels(_ gain: Double) -> String {
         guard gain > 0.0005 else { return "−∞" }
-        let decibels = 20 * log10(gain)
-        guard abs(decibels) >= 0.05 else { return "0.0" }
-        return String(format: "%+.1f", decibels).replacingOccurrences(of: "-", with: "−")
+        return label(decibels: 20 * log10(gain))
     }
 
     static let gainTicks: [FaderTick] = [6, 3, 0, -3, -6, -12, -20, -40].map { decibels in
         FaderTick(position: position(for: pow(10, decibels / 20)), label: String(format: "%.0f", abs(decibels)),
                   isMain: decibels == 0)
     } + [FaderTick(position: 0, label: "∞")]
+
+    // MARK: Equalizer faders: evenly spaced dB
+
+    static let equalizerStep = 0.5
+
+    static func position(decibels: Double, in range: ClosedRange<Double>) -> Double {
+        min(max((decibels - range.lowerBound) / (range.upperBound - range.lowerBound), 0), 1)
+    }
+
+    /// The gain at a position, in steps of 0.5 dB.
+    static func decibels(at position: Double, in range: ClosedRange<Double>) -> Double {
+        let decibels = range.lowerBound + min(max(position, 0), 1) * (range.upperBound - range.lowerBound)
+        let stepped = (decibels / equalizerStep).rounded() * equalizerStep
+        return min(max(stepped, range.lowerBound), range.upperBound)
+    }
+
+    /// "0.0", "+3.5", "−12.0".
+    static func label(decibels: Double) -> String {
+        guard abs(decibels) >= 0.05 else { return "0.0" }
+        return String(format: "%+.1f", decibels).replacingOccurrences(of: "-", with: "−")
+    }
+
+    /// A line every 3 dB, a number every 6.
+    static func equalizerTicks(in range: ClosedRange<Double>) -> [FaderTick] {
+        stride(from: range.upperBound, through: range.lowerBound, by: -3).map { decibels in
+            FaderTick(position: position(decibels: decibels, in: range),
+                      label: decibels.remainder(dividingBy: 6) == 0 ? String(format: "%.0f", abs(decibels)) : "",
+                      isMain: decibels == 0)
+        }
+    }
 
     /// Device volumes keep macOS's own percent scale.
     static let percentTicks: [FaderTick] = [100, 75, 50, 25, 0].map {
@@ -74,7 +102,7 @@ struct FaderTick: Equatable {
 }
 
 /// What the faders and knobs remember during a drag, by control: no `@State` in Command Line Tools builds, so the
-/// panel owns it.
+/// panel or the editor window owns it.
 @MainActor @Observable
 final class ConsoleInteraction {
     @ObservationIgnored private var dragStarts: [String: Double] = [:]
@@ -84,8 +112,8 @@ final class ConsoleInteraction {
     }
 }
 
-/// A mixing console fader with its scale. It moves by the distance dragged, so touching it never makes the volume
-/// jump.
+/// A mixing console fader with its scale: the one vertical slider in VolumeEQ, in the menu bar panel and in the EQ
+/// editor. It moves by the distance dragged, so touching it never makes the volume jump.
 struct ConsoleFader: View {
     /// 0 (bottom) … 1 (top).
     let position: Double
@@ -94,15 +122,17 @@ struct ConsoleFader: View {
     @Binding var dragStart: Double?
     let label: String
     let valueText: String
+    /// How far VoiceOver's up and down move it.
+    var accessibilityStep = 0.025
     /// Double-click; nil = nothing to go back to.
     var onReset: (() -> Void)?
     let onMove: (Double) -> Void
 
     @Environment(\.isEnabled) private var isEnabled
 
-    static let capHeight: CGFloat = 32
-    static let scaleWidth: CGFloat = 20
-    static let capWidth: CGFloat = 24
+    nonisolated static let capHeight: CGFloat = 32
+    nonisolated static let scaleWidth: CGFloat = 20
+    nonisolated static let capWidth: CGFloat = 24
 
     /// The cap's centre, from the top of a fader `height` points tall.
     static func y(for position: Double, height: CGFloat) -> CGFloat {
@@ -140,8 +170,8 @@ struct ConsoleFader: View {
         .accessibilityValue(valueText)
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: onMove(min(position + 0.025, 1))
-            case .decrement: onMove(max(position - 0.025, 0))
+            case .increment: onMove(min(position + accessibilityStep, 1))
+            case .decrement: onMove(max(position - accessibilityStep, 0))
             @unknown default: break
             }
         }

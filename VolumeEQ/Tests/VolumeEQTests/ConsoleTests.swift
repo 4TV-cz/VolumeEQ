@@ -1,3 +1,4 @@
+import AudioDSP
 import AudioTaps
 import Foundation
 import Testing
@@ -35,6 +36,37 @@ import Testing
             #expect(abs((ticks.first?.position ?? 0) - 1) < 0.01 && ticks.last?.position == 0)
         }
         #expect(FaderLaw.gainTicks.first { $0.isMain }?.position == FaderLaw.unityPosition)
+    }
+
+    // MARK: Equalizer faders
+
+    @Test func equalizerFadersAreEvenlySpacedInDecibels() {
+        let range = EqualizerSettings.gainRange
+        #expect(FaderLaw.position(decibels: 0, in: range) == 0.5)
+        #expect(FaderLaw.position(decibels: 6, in: range) == 0.75)
+        #expect(FaderLaw.position(decibels: 20, in: range) == 1) // an imported curve can be outside
+        #expect(FaderLaw.decibels(at: 0.5, in: range) == 0)
+        #expect(FaderLaw.decibels(at: 0.51, in: range) == 0) // steps of 0.5 dB
+        #expect(FaderLaw.decibels(at: 0.52, in: range) == 0.5)
+        #expect(FaderLaw.decibels(at: 2, in: range) == 12 && FaderLaw.decibels(at: -1, in: range) == -12)
+        for gain in stride(from: -12.0, through: 12, by: 0.5) {
+            #expect(FaderLaw.decibels(at: FaderLaw.position(decibels: gain, in: range), in: range) == gain)
+        }
+    }
+
+    @Test func equalizerScalesAreNumberedEverySixDecibels() {
+        let band = FaderLaw.equalizerTicks(in: EqualizerSettings.gainRange)
+        #expect(band.map(\.label) == ["12", "", "6", "", "0", "", "6", "", "12"])
+        #expect(band.first { $0.isMain }?.position == 0.5)
+        let preamp = FaderLaw.equalizerTicks(in: EqualizerSettings.preampRange)
+        #expect(preamp.map(\.label).filter { !$0.isEmpty } == ["12", "6", "0", "6", "12", "18", "24"])
+        #expect(preamp.last?.position == 0)
+    }
+
+    @Test func equalizerLabels() {
+        #expect(FaderLaw.label(decibels: 0) == "0.0")
+        #expect(FaderLaw.label(decibels: 3.5) == "+3.5")
+        #expect(FaderLaw.label(decibels: -12) == "−12.0")
     }
 
     // MARK: Fader drag

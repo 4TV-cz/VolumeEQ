@@ -6,7 +6,7 @@ driver to install.
 
 <p>
   <img src="docs/screenshots/menu-bar-panel.png" height="360" alt="Menu bar panel: a mixing console with a channel strip per app on the left and the input and output devices on the right">
-  <img src="docs/screenshots/app-eq-editor.png" height="360" alt="App EQ editor: live L/R spectrum with max and min traces, EQ curve, faders with band meters, output meters and pan knob">
+  <img src="docs/screenshots/app-eq-editor.png" height="360" alt="App EQ editor: EQ curve with draggable nodes, faders with band meters, output meters and pan knob">
 </p>
 
 *Left: the menu bar panel, a mixing console with a channel for each app. Right: the App EQ editor.*

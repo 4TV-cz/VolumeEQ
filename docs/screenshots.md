@@ -3,14 +3,14 @@
 [← Documentation](index.md) · [VolumeEQ](../README.md)
 
 Screenshots of VolumeEQ's screens, in the [screenshots](screenshots/) folder, named as in
-[Screens and names](screens.md). Menu bar panel: 2026-12-10, Devices pane: 2026-12-09 (builds after 0.3.2); the others:
-2026-12-08 (after 0.3.1). 1× display.
+[Screens and names](screens.md). Menu bar panel: 2026-12-10 (0.4.0), EQ editors: 2026-12-10 (after 0.4.0),
+Devices pane: 2026-12-09; the others: 2026-12-08 (after 0.3.1). 1× display.
 
 | File | Screen |
 | --- | --- |
 | [`menu-bar-panel.png`](screenshots/menu-bar-panel.png) | **Menu bar panel**: app channels on the left, input and output channels on the right |
-| [`output-eq-editor.png`](screenshots/output-eq-editor.png) | **Output EQ editor** for WH-1000XM5 (EQ bypassed) |
-| [`app-eq-editor.png`](screenshots/app-eq-editor.png) | **App EQ editor** for Spotify (EQ on), with the live spectrum and the output strip |
+| [`output-eq-editor.png`](screenshots/output-eq-editor.png) | **Output EQ editor** for RC-505mk2 (EQ bypassed, nothing playing) |
+| [`app-eq-editor.png`](screenshots/app-eq-editor.png) | **App EQ editor** for Spotify (EQ on, Bass Boost preset, nothing playing) |
 | [`settings-general.png`](screenshots/settings-general.png) | **Settings window**, General pane |
 | [`settings-devices.png`](screenshots/settings-devices.png) | **Settings window**, Devices pane |
 | [`settings-permissions.png`](screenshots/settings-permissions.png) | **Settings window**, Permissions pane |

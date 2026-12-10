@@ -147,8 +147,8 @@ first.
 - [ ] **S** `WindowPresenter` keeps every window forever (`WindowPresenter.swift:35`): each EQ editor ever opened
   keeps observing the model, and the cached Settings window never re-reads the login item or permission state on
   reopen. Drop editors on close; refresh Settings when its window is shown.
-- [ ] **S** **(verify)** Double-click to reset an EQ band likely never fires: the parent's tap gesture loses to the
-  slider's drag gesture (`EqualizerView.swift:120`, `VerticalSlider.swift:39`). Move it into `VerticalSlider`.
+- [x] **S** Double-click resets an EQ band (2026-12-10): the EQ editor now uses the menu bar panel's fader
+  (`ConsoleFader`), whose drag starts after 1 pt, so it no longer swallows the double-click. Checked with real clicks.
 - [x] **S** An open output EQ editor stayed on the device it was opened for when the output changed (reported
   2026-12-08). It now follows the current output (`EditorSubject`), title, pan and spectrum included; verified by
   switching RC-505 → MacBook Pro Speakers → RC-505 with the editor open.
@@ -188,8 +188,8 @@ first.
   (`LevelMeters.swift:30`), read by every `ChannelMeter`. Since the console layout (2026-12-10) only the meters
   redraw, but all of them for each change: use one observable channel per key.
 - [ ] **M** Every slider drag event runs a full reconcile (`MixerModel.swift:716` → `reconcileTaps` →
-  `coordinator.apply` + `updateVisibleApps` + `reconcileMonitors`), and `VerticalSlider` writes even unchanged
-  values (`VerticalSlider.swift:41`). Add a parameter-only path straight to the route's processor.
+  `coordinator.apply` + `updateVisibleApps` + `reconcileMonitors`). Add a parameter-only path straight to the
+  route's processor.
 - [ ] **S** Cache `AudioProcessList.currentProcessObjectID`: about 0.44 ms per Core Audio query, two per reconcile.
   Cache only non-nil, clear on a `coreaudiod` restart.
 - [ ] **M** Coarse observation: views read whole dictionaries (`settings(for:)`, `equalizer(for:)`), so one app's
@@ -257,8 +257,8 @@ first.
 
 - [x] **M** Labels and values in the menu bar panel: every channel is a named group; mute and EQ buttons say On / Off,
   faders their percentage, knobs their pan, meters their level (console layout, 2026-12-10).
-- [ ] **M** `VerticalSlider`: a band label ("1 kHz") and keyboard focus with arrow-key steps
-  (`VerticalSlider.swift:50`); a value summary on `ResponseCurveView`.
+- [x] **S** EQ editor faders have a name ("1 kHz band") and their value for VoiceOver (2026-12-10).
+- [ ] **M** `ConsoleFader`: keyboard focus with arrow-key steps; a value summary on `ResponseCurveView`.
 - [ ] **S** Focus: check that keyboard users can see the focus in the menu bar panel's channels, and
   `clearInitialFocus()` runs on every `didBecomeKey` (`WindowVisibilityReader.swift:55`). Clear focus only on first
   show; use `Toggle` in menus for native checked state; VoiceOver announcement for the volume HUD.

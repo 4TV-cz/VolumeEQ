@@ -86,7 +86,7 @@ The **preset menu** is the same dropdown everywhere: **Built-in** presets, **My 
 
 ## EQ editor
 
-![App EQ editor for Spotify: EQ on, live spectrum, output strip with the pan knob](screenshots/app-eq-editor.png)
+![App EQ editor for Spotify: EQ on with the Bass Boost preset, the fader bank, output strip with the pan knob](screenshots/app-eq-editor.png)
 
 The Output EQ editor looks the same, with the output device's name in the title and the header
 ([screenshot](screenshots/output-eq-editor.png)).
@@ -103,9 +103,10 @@ The Output EQ editor looks the same, with the output device's name in the title 
 │ └───────────────────────────────────────────────────────────────────────┘ │       L     R   │
 │ ■ Left ■ Right ─ Max ┄ Min ─ Before EQ ─ EQ curve                   LIVE  │ PEAK  −8.1 −8.4 │ level readouts
 │ ┌───────────────────────────────────────────────────────────────────────┐ │ MAX   −3.2 −3.0 │
-│ │ +0.0  +0.0  +0.0  +3.5  ...                                           │ │ MIN  −41.0 −40.2│
-│ │  ┃    ┃▮   ┃▮   ┃▮   ...   (fader + band meter per band)             │ │─────────────────│
-│ │ Pre │ 32   64   125   ...  16k                                        │ │      PAN        │
+│ │ 12 ┃ │ 12 ┃ ▮  12 ┃ ▮  12 ▬ ▮  ...  (fader + band meter per band)     │ │ MIN  −41.0 −40.2│
+│ │  0 ▬ │  0 ▬ ▮   0 ▬ ▮   0 ┃ ▮  ...                                     │ │─────────────────│
+│ │  0.0 │   0.0      0.0     +3.5  ...                                   │ │      PAN        │
+│ │  Pre │   32       64      125   ...  16k                              │ │                 │
 │ └───────────────────────────────────────────────────────────────────────┘ │   L   ◯   R     │ pan knob
 │ Drag a fader or a node on the curve · double-click either to reset it    │       C         │
 └───────────────────────────────────────────────────────────────────────────┴─────────────────┘
@@ -120,7 +121,7 @@ The Output EQ editor looks the same, with the output device's name in the title 
 | ↳ **Max trace** / **Min trace** | Per channel: the solid line holds the loudest level per band, the dashed line the quietest | `SpectrumLayer` |
 | ↳ **Cursor readout** | Frequency and gain under the mouse pointer | `CursorReadout` |
 | **Chart legend** | The key to the chart's colours and lines, and **LIVE** (or why the chart is idle) at the right | `ChartLegend`, `LiveMeterCaption` |
-| **Fader bank** | The **Pre** (preamp) fader, then one **band fader** per band with its value, frequency, filter type (LS, HS, LP, HP) and **band meter** | `EqualizerEditor.faders`, `BandColumn`, `BandMeter` |
+| **Fader bank** | The **Pre** (preamp) fader, then one **band fader** per band with its **band meter**, level display, frequency and filter type (LS, HS, LP, HP). The same fader as in the menu bar panel: it moves by the distance you drag, in steps of 0.5 dB; double-click for 0 dB | `EqualizerEditor.faders`, `BandColumn`, `ConsoleFader`, `BandMeter` |
 | **Output strip** | The right-hand column: OUTPUT label, **reset button** (↺, restarts MAX / MIN and the traces), L and R **channel meters** with peak hold, **level readouts** (PEAK, MAX, MIN per channel) | `OutputStripView` |
 | **Pan knob** | Bottom of the output strip: turns the balance of the device or the app (C, L 35, R 100…), with a caption saying what it affects | `PanControl`, `RotaryKnob` |
 

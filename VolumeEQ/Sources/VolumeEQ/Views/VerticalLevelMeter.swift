@@ -62,7 +62,8 @@ struct BandMeter: View {
         VerticalLevelMeter(
             level: levels.map { OutputStripView.linear($0.output) },
             marker: levels.map { OutputStripView.linear($0.input) },
-            floorDecibels: -60
+            floorDecibels: -60,
+            segmentPitch: 3.5
         )
     }
 }

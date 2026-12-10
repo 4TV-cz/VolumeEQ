@@ -96,8 +96,8 @@ volume/
         ├── VolumeEQApp.swift     @main (AppKit), main menu, volumeeq:// URLs
         ├── Model/                MixerModel, AppAudioSettings (+ OutputDeviceSettings, CustomPreset,
         │                         SettingsStore), LevelMeters
-        ├── Views/                MenuBarContentView, Console/ (the panel's channel strips, faders, meters),
-        │                         EqualizerView, EqualizerPresetMenu, PanelMenu, VerticalLevelMeter, VerticalSlider, ResponseCurveView,
+        ├── Views/                MenuBarContentView, Console/ (the panel's channel strips; faders, meters),
+        │                         EqualizerView, EqualizerPresetMenu, PanelMenu, VerticalLevelMeter, ResponseCurveView,
         │                         Settings/ (sidebar: General, Devices, Permissions, About)
         └── Support/              StatusItemController (status item + panel), PanelRequest, WindowPresenter,
                                   WindowVisibilityReader, SingleInstanceLock, VolumeKeyMonitor (CGEventTap),

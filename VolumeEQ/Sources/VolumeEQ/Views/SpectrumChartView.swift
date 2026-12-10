@@ -93,8 +93,8 @@ final class EditorInteraction {
     var draggedBand: Int?
     /// The pointer over the chart.
     var hoverLocation: CGPoint?
-    /// The pan knob's value when its drag began.
-    var knobDragStart: Double?
+    /// The faders' and the pan knob's values when their drags began.
+    let drags = ConsoleInteraction()
 }
 
 /// The editor's main display: live L / R spectrum with max and min traces, the input before processing, and the

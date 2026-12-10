@@ -146,7 +146,7 @@ private struct PanControl: View {
                 Text("L").font(.system(size: 10, weight: .bold)).foregroundStyle(StudioPalette.left)
                 RotaryKnob(
                     value: Binding(get: { model.balance(for: target) }, set: { model.setBalance($0, for: target) }),
-                    dragStart: Binding(get: { interaction.knobDragStart }, set: { interaction.knobDragStart = $0 }),
+                    dragStart: interaction.drags.dragStart("pan"),
                     accessibilityLabel: "Pan",
                     accessibilityValue: PanFormat.label(balance)
                 )
