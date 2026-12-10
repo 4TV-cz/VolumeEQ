@@ -30,6 +30,17 @@ import Testing
         defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("\(key).unreadable.") }
     }
 
+    @Test func hiddenDevicesAreSavedPerDirection() {
+        let store = makeStore()
+        #expect(store.hiddenOutputDevices.isEmpty && store.hiddenInputDevices.isEmpty)
+        store.hiddenOutputDevices = ["MSLoopbackDriverDevice_UID"]
+        store.hiddenInputDevices = ["MSLoopbackDriverDevice_UID", "jp_co_roland_RDUSB027ADev_Device:00113100"]
+
+        let reloaded = makeStore()
+        #expect(reloaded.hiddenOutputDevices == ["MSLoopbackDriverDevice_UID"])
+        #expect(reloaded.hiddenInputDevices == ["MSLoopbackDriverDevice_UID", "jp_co_roland_RDUSB027ADev_Device:00113100"])
+    }
+
     @Test func roundTrip() {
         let store = makeStore()
         var settings = AppAudioSettings()

@@ -5,14 +5,16 @@ every output device**. Written in Swift and SwiftUI on top of Core Audio: no Ele
 driver to install.
 
 <p>
-  <img src="docs/screenshots/menu-bar-panel-app-details.png" height="360" alt="Menu bar panel: output and input devices, Output EQ, apps with their own volume, output, balance and equalizer">
+  <img src="docs/screenshots/menu-bar-panel.png" height="360" alt="Menu bar panel: a mixing console with a channel strip per app on the left and the input and output devices on the right">
   <img src="docs/screenshots/app-eq-editor.png" height="360" alt="App EQ editor: live L/R spectrum with max and min traces, EQ curve, faders with band meters, output meters and pan knob">
 </p>
 
-*Left: the menu bar panel, each app with its own output. Right: the App EQ editor.*
+*Left: the menu bar panel, a mixing console with a channel for each app. Right: the App EQ editor.*
 
 ## Features
 
+- **A mixing console in the menu bar**: a channel strip per app with routing, EQ, pan, mute, fader and meter; the input
+  and output devices on the right.
 - **Per-app volume and mute**, with a boost up to 200 %.
 - **Per-app output**: send each app to its own output device, or let it follow the current output.
 - **Per-app equalizer and balance.**
@@ -23,6 +25,7 @@ driver to install.
 - **Boosts don't make everything quieter**: a boost or cut changes only its frequencies, and a peak limiter stops
   clipping.
 - **Devices from the menu bar**: switch the output and input device, set their volume, mute them, watch the level.
+  Hide the ones you don't use, such as the virtual devices meeting apps install.
 - **Volume keys for HDMI and DisplayPort** outputs that macOS can't change the volume of, with an on-screen HUD.
 - Launch at login, and `volumeeq://` URLs to open the panel or an EQ editor from other apps.
 

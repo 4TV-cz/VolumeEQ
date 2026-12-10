@@ -141,13 +141,6 @@ import Testing
         let fine = NSRect(x: 100, y: 100, width: 380, height: 400)
         #expect(PanelPlacement.origin(of: fine, keptIn: bounds, keepBottom: false) == fine.origin)
     }
-
-    @Test func appsListShrinksOnShortScreens() {
-        // Panel 640 tall of which the apps list is 360; 280 for everything else.
-        #expect(PanelPlacement.appsMaxHeight(panelHeight: 640, appsHeight: 360, available: 900) == AppsSection.maxHeight)
-        #expect(PanelPlacement.appsMaxHeight(panelHeight: 640, appsHeight: 360, available: 560) == 280)
-        #expect(PanelPlacement.appsMaxHeight(panelHeight: 640, appsHeight: 360, available: 300) == PanelPlacement.minAppsHeight)
-    }
 }
 
 @Suite struct EditorRequestTests {

@@ -117,6 +117,57 @@ public struct AudioDevice: Identifiable, Hashable, Sendable {
     }
 }
 
+// MARK: - Output channels
+
+extension AudioDevice {
+    /// Channels of a device's first output stream: the stream process taps read (0 if there is none).
+    public static func mainOutputStreamChannelCount(_ id: AudioObjectID) -> Int {
+        let streams = AudioObject.address(kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        guard let stream = (try? AudioObject.getArray(id, streams, of: AudioStreamID.self))?.first,
+              let format = try? AudioObject.get(
+                  stream, AudioObject.address(kAudioStreamPropertyVirtualFormat), as: AudioStreamBasicDescription.self
+              )
+        else { return 0 }
+        return Int(format.mChannelsPerFrame)
+    }
+
+    /// Where a device plays stereo (Audio MIDI Setup → Configure Speakers), as zero-based channel indices.
+    /// Channels 0 and 1 if the device doesn't say, or is mono.
+    public static func stereoOutputChannels(_ id: AudioObjectID) -> StereoChannels {
+        let address = AudioObject.address(
+            kAudioDevicePropertyPreferredChannelsForStereo, scope: kAudioObjectPropertyScopeOutput
+        )
+        return StereoChannels(preferred: (try? AudioObject.getArray(id, address, of: UInt32.self)) ?? [])
+    }
+}
+
+/// The two channels (zero-based) of a multichannel stream that carry left and right.
+public struct StereoChannels: Hashable, Sendable {
+    public static let firstTwo = StereoChannels(left: 0, right: 1)
+
+    public let left: Int
+    public let right: Int
+
+    public init(left: Int, right: Int) {
+        self.left = left
+        self.right = right
+    }
+
+    /// From `kAudioDevicePropertyPreferredChannelsForStereo` (one-based; `[1, 1]` on mono devices).
+    init(preferred: [UInt32]) {
+        if preferred.count == 2, preferred[0] > 0, preferred[1] > 0, preferred[0] != preferred[1] {
+            self.init(left: Int(preferred[0]) - 1, right: Int(preferred[1]) - 1)
+        } else {
+            self = .firstTwo
+        }
+    }
+
+    /// The same pair, or the first two channels if a stream with `channelCount` channels doesn't have both.
+    public func clamped(to channelCount: Int) -> StereoChannels {
+        max(left, right) < channelCount ? self : .firstTwo
+    }
+}
+
 // MARK: - Volume, mute, balance
 
 extension AudioDevice {
@@ -229,11 +280,8 @@ extension AudioDevice {
             if AudioObject.has(id, scalar), let value = try? AudioObject.get(id, scalar, as: Float32.self), value <= 0 {
                 return 0 // bottom of the range: silent, whatever the dB floor says
             }
-            let decibels = AudioObject.address(kAudioDevicePropertyVolumeDecibels, scope: kAudioObjectPropertyScopeOutput, element: element)
-            guard AudioObject.has(id, decibels), let value = try? AudioObject.get(id, decibels, as: Float32.self) else {
-                return nil
-            }
-            return value.isFinite ? powf(10, value / 20) : 0
+            guard let decibels = outputDecibels(element) else { return nil }
+            return powf(10, decibels / 20)
         }
         let main = gain(kAudioObjectPropertyElementMain)
         let left = gain(1), right = gain(2)
@@ -244,6 +292,45 @@ extension AudioDevice {
         case let (nil, left?, nil): return (left, left)
         default: return nil
         }
+    }
+
+    /// The volume of one output element in dB, or nil if the device doesn't give a usable one.
+    ///
+    /// Some drivers report nonsense: a WH-1000XM5 in headset mode says 5.9e31 dB at 42 % (its range is −32…0 dB), but
+    /// converts 42 % to −18.5 dB correctly. So an impossible value is replaced by the device's own conversion.
+    private func outputDecibels(_ element: AudioObjectPropertyElement) -> Float? {
+        func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+            AudioObject.address(selector, scope: kAudioObjectPropertyScopeOutput, element: element)
+        }
+        func read<Value: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, as type: Value.Type) -> Value? {
+            AudioObject.has(id, address(selector)) ? try? AudioObject.get(id, address(selector), as: type) : nil
+        }
+        let range = read(kAudioDevicePropertyVolumeRangeDecibels, as: AudioValueRange.self)
+            .map { (minimum: Float($0.mMinimum), maximum: Float($0.mMaximum)) }
+        if let reported = read(kAudioDevicePropertyVolumeDecibels, as: Float32.self),
+           Self.isPlausible(decibels: reported, range: range) {
+            return reported
+        }
+        guard let scalar = read(kAudioDevicePropertyVolumeScalar, as: Float32.self) else { return nil }
+        // In: the scalar, out: decibels, through the same variable.
+        var conversion = address(kAudioDevicePropertyVolumeScalarToDecibels)
+        var converted = scalar
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObject.has(id, conversion),
+              AudioObjectGetPropertyData(id, &conversion, 0, nil, &size, &converted) == noErr,
+              Self.isPlausible(decibels: converted, range: range)
+        else { return nil }
+        return converted
+    }
+
+    /// Whether a device can really be at `decibels`: inside the range it states, or, without one, anything a volume
+    /// control could be at.
+    static func isPlausible(decibels: Float, range: (minimum: Float, maximum: Float)?) -> Bool {
+        guard decibels.isFinite else { return false }
+        guard let range, range.minimum.isFinite, range.maximum.isFinite, range.minimum < range.maximum else {
+            return (-200...40).contains(decibels)
+        }
+        return (range.minimum - 1...range.maximum + 1).contains(decibels)
     }
 
     /// Volume addresses the HAL exposes so callers can listen for changes (main element plus channels).

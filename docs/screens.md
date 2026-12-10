@@ -11,10 +11,10 @@ All screenshots, and how to take them again: [screenshots](screenshots.md).
 | Name | What it is | How you open it | Code |
 | --- | --- | --- | --- |
 | **Menu bar icon** | VolumeEQ's speaker icon in the macOS menu bar. Its waves follow the output volume; it is crossed out when muted. | Always there while VolumeEQ runs | `StatusItemController` |
-| **Menu bar panel** | The dark panel that drops down from the menu bar icon: devices, Output EQ, apps. Same background as the EQ editors, in light and dark mode. | Click the menu bar icon, or `open "volumeeq://panel"` | `StatusPanel` + `MenuBarContentView` |
-| **Output EQ editor** | The dark studio window for the **current output device's** EQ. Title: `<device> — Output EQ`. It follows the output: switch outputs and it shows the new device's EQ. | **Edit…** in the Output EQ row, or `open "volumeeq://equalizer"` | `EqualizerView` with `EditorSubject.currentOutput` |
-| **App EQ editor** | The same studio window for **one app's** EQ. Title: `<app> — App EQ`. One window per app. | **Edit…** in the app details, or `open "volumeeq://equalizer?app=<bundle ID>"` | `EqualizerView` with `EditorSubject.app` |
-| **Settings window** | Title `VolumeEQ Settings`: a sidebar with the General, Permissions and About panes | Gear button in the menu bar panel's footer | `SettingsView` |
+| **Menu bar panel** | The dark panel that drops down from the menu bar icon: a mixing console with the apps' channels on the left and the input and output devices on the right. Same background as the EQ editors, in light and dark mode. | Click the menu bar icon, or `open "volumeeq://panel"` | `StatusPanel` + `MenuBarContentView` |
+| **Output EQ editor** | The dark studio window for the **current output device's** EQ. Title: `<device> — Output EQ`. It follows the output: switch outputs and it shows the new device's EQ. | The Edit button in the output channel, or `open "volumeeq://equalizer"` | `EqualizerView` with `EditorSubject.currentOutput` |
+| **App EQ editor** | The same studio window for **one app's** EQ. Title: `<app> — App EQ`. One window per app. | The Edit button in the app channel, or `open "volumeeq://equalizer?app=<bundle ID>"` | `EqualizerView` with `EditorSubject.app` |
+| **Settings window** | Title `VolumeEQ Settings`: a sidebar with the General, Devices, Permissions and About panes | Gear button in the menu bar panel's footer | `SettingsView` |
 | **Volume HUD** | The small rounded overlay at the bottom centre of the screen (speaker symbol, volume bar, device name). It fades out after 1.3 s. | Volume keys, while the output has no volume control of its own (software volume) | `VolumeHUD` |
 | **Save Preset dialog** | Asks for a name for the current EQ settings | Preset menu → **Save as Preset…** | `EqualizerPresetActions.saveAsPreset` |
 | **Import AutoEq dialog** | File picker for an AutoEq `ParametricEQ.txt`. If the file can't be read, an alert follows: "Couldn't import the profile". | Preset menu → **Import AutoEq Profile…** | `EqualizerPresetActions.importAutoEq` |
@@ -24,58 +24,62 @@ Recording** and **Accessibility** permission are macOS's own dialogs, not Volume
 
 ## Menu bar panel
 
-<p>
-  <img src="screenshots/menu-bar-panel.png" width="380" alt="Menu bar panel as it opens, app rows collapsed">
-  <img src="screenshots/menu-bar-panel-app-details.png" width="380" alt="Menu bar panel with both app rows expanded, showing their app details">
-</p>
+![Menu bar panel: channel strips for Microsoft Teams and Spotify (playing, EQ on) on the left, the input and output channels on the right](screenshots/menu-bar-panel.png)
 
-As it opens, with every app row collapsed:
+Laid out like a mixing console: the apps on the left, the devices on the right, the output last. Every channel runs
+from top to bottom, and the same parts line up across channels.
 
 ```
-┌─ Menu bar panel ──────────────────────────────────┐
-│ OUTPUT                          WH-1000XM5 ⌄      │ ┐
-│ 🔊 ─────────────●──────────────────   40%         │ │ Output section
-│ ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▯▯▯▯▯  (output meter, L and R)  │ ┘
-│ INPUT                           WH-1000XM5 ⌄      │ ┐ Input section
-│ 🎤 ────────────────────────────────●  100%        │ ┘
-│───────────────────────────────────────────────────│
-│ Output EQ  (●)               Custom ⌄    Edit…    │   Output EQ row
-│───────────────────────────────────────────────────│
-│ APPLICATIONS                                      │ ┐ Applications list
-│ ◉ Spotify     🔊 ─────●─────  100%  ›             │ ┘  └ app row (› opens its app details)
-│───────────────────────────────────────────────────│
-│ ⚙                                             ⇥   │   Footer
-└───────────────────────────────────────────────────┘
+┌─ Menu bar panel ──────────────────────────────────────────┐
+│ APPLICATIONS                │ INPUT        OUTPUT         │
+│ ┌──────────┐ ┌──────────┐   │ ┌──────────┐ ┌────────────┐ │
+│ │Default ⌄ │ │Default ⌄ │   │ │MacBook… ⌄│ │RC-505mk2 ⌄ │ │  output / input picker
+│ │[EQ] [☰]  │ │[EQ] [☰]  │   │ │          │ │[EQ]   [☰]  │ │  EQ button, Edit button
+│ │Custom  ⌄ │ │Bass Bo…⌄ │   │ │          │ │Custom    ⌄ │ │  preset menu
+│ │    ◯     │ │    ◯     │   │ │          │ │     ◯      │ │  pan knob
+│ │    C     │ │   R 50   │   │ │          │ │     C      │ │
+│ │[M]  [↺]  │ │[M]  [↺]  │   │ │   [🎤]   │ │    [M]     │ │  mute button, reset button
+│ │ 6 ┃  ▯▯  │ │ 6 ┃  ▯▯  │   │ │100 ┃     │ │100 ┃  ▯ 0▯ │ │
+│ │ 0 ▬  ▮▮  │ │ 0 ┃  ▮▮  │   │ │    ▬     │ │    ▬  ▮20▮ │ │  fader with its scale, channel meter
+│ │12 ┃  ▮▮  │ │12 ▬  ▮▮  │   │ │    ┃     │ │    ┃  ▮40▮ │ │
+│ │ ∞ ┃  ▮▮  │ │ ∞ ┃  ▮▮  │   │ │  0 ┃     │ │  0 ┃  ▮60▮ │ │
+│ │  0.0 dB  │ │ −8.5 dB  │   │ │   59%    │ │    89%     │ │  level display
+│ │ ◉ Chrome │ │ ◉ Spotify│   │ │ MacBook… │ │ RC-505mk2  │ │  name plate
+│ └──────────┘ └──────────┘   │ └──────────┘ └────────────┘ │
+│ ⚙                                                     ⇥   │  Footer
+└───────────────────────────────────────────────────────────┘
 ```
-
-The app details are hidden until you click the **›** at the end of an app row. The chevron then points down, and
-the app details open under the row (click it again to close them):
-
-```
-│ ◉ Spotify     🔊 ─────●─────  100%  ⌄             │   app row, expanded
-│     Output                  System Default ⌄      │ ┐
-│     Balance   L ─────●───── R                     │ │ app details
-│     Equalizer  (●)  Custom         Edit…  Reset   │ ┘
-```
-
-Shown only some of the time:
-
-- **SOFTWARE VOLUME** badge after OUTPUT, for an output without its own volume control (HDMI, DisplayPort).
-- **App meter** under an app's slider, while VolumeEQ can measure that app.
-- **Permission banner** under the Applications list, while System Audio Recording is denied:
-  "⚠ Per-app control needs System Audio Recording permission. Open Privacy & Security…".
-- Red error text under the Output EQ row or an app row when its audio processing fails.
 
 | Name | What's in it | Code |
 | --- | --- | --- |
-| **Output section** | OUTPUT header, **SOFTWARE VOLUME** badge (only for outputs without volume control), **output picker**, mute button, volume slider, percentage, **output meter** (stereo) | `DeviceVolumeSection(direction: .output)` |
-| **Input section** | INPUT header, **input picker**, microphone mute, input volume slider, percentage | `DeviceVolumeSection(direction: .input)` |
-| **Output EQ row** | **Output EQ switch** for the device in the output picker above, **preset menu**, **Edit…** (opens the Output EQ editor) | `OutputEqualizerRow` |
-| **Applications list** | APPLICATIONS header and one app row per app that is playing (or has saved settings); scrolls when long | `AppsSection` |
-| **App row** | App icon (green dot while it plays), name, mute, volume slider (0–200 %), app meter, percentage, and the **›** chevron that opens and closes its app details | `AppRowView` |
-| **App details** | Hidden until you click the app row's **›**; then, under the row: **app output picker** (System Default or a device), **Balance** slider, **Equalizer** switch with the preset name, **Edit…** (opens the App EQ editor), **Reset** | `AppDetailView` |
-| **Permission banner** | Yellow warning with **Open Privacy & Security…**, only while System Audio Recording is denied | `PermissionBanner` |
+| **Applications section** | The left side: one app channel per app that is playing (or has saved settings). Up to six fit; more scroll sideways. While the panel is open the channels keep their places and new apps are added at the end | `AppsSection` |
+| **App channel** | One app: output picker, EQ, pan, mute, reset, fader, channel meter, level display, name plate | `AppChannelStrip` |
+| **Devices section** | The right side: the input channel and the output channel | `DevicesSection` |
+| **Input channel** | The current input device: input picker, microphone mute, fader, level display, name plate | `DeviceChannelStrip(direction: .input)` |
+| **Output channel** | The current output device, the console's main channel: output picker, Output EQ, pan, mute, fader (yellow line), channel meter with a dBFS scale, level display, name plate | `DeviceChannelStrip(direction: .output)` |
+| **Permission banner** | Yellow warning under the console with **Open Privacy & Security…**, only while System Audio Recording is denied | `PermissionBanner` |
 | **Footer** | **Settings…** (gear) and **Quit VolumeEQ** buttons | `MenuBarContentView.footer` |
+
+The parts of a channel, from top to bottom:
+
+| Name | What it does | Code |
+| --- | --- | --- |
+| **Output picker** / **input picker** | In an app channel: where the app plays (Default = System Default, or a device). In a device channel: the current device | `PanelMenu` |
+| **EQ button** | Switches the equalizer on (green) and off | `ChannelProcessing`, `ConsoleButton` |
+| **Edit button** | Opens the App EQ editor or the Output EQ editor | `ChannelProcessing` |
+| **Pan knob** | Balance: drag up or right to pan right; double-click for the centre | `RotaryKnob` |
+| **Mute button** | **M** (a microphone in the input channel); red = muted | `ConsoleButton` |
+| **Reset button** | ↺, app channels only: volume, pan, equalizer and output back to their defaults | `ConsoleButton` |
+| **Fader** | Moves by the distance you drag, so touching it never makes the volume jump. App channels: −∞ to +6 dB (0–200 %), 0 dB = unchanged; double-click for 0 dB. Device channels: 0–100 %, as in macOS | `ConsoleFader`, `FaderLaw` |
+| **Channel meter** | Peak level, left and right, −60 to 0 dBFS. Dark while there is nothing to measure | `ChannelMeter` |
+| **Level display** | The fader's value: dB for apps (orange above 0 dB), percent for devices | `ConsoleReadout` |
+| **Name plate** | Icon and name; a green dot while the app plays | `NamePlate` |
+
+Shown only some of the time:
+
+- **SOFTWARE** badge next to OUTPUT, for an output without its own volume control (HDMI, DisplayPort): VolumeEQ
+  adjusts the volume in software.
+- ⚠ on a name plate when that channel's audio processing fails, with the reason in red under the console.
 
 The **preset menu** is the same dropdown everywhere: **Built-in** presets, **My Presets**, **Save as Preset…**,
 **Delete "…"** (for a saved preset) and **Import AutoEq Profile…** (`EqualizerPresetMenu`).
@@ -124,6 +128,7 @@ The Output EQ editor looks the same, with the output device's name in the title 
 
 <p>
   <img src="screenshots/settings-general.png" width="270" alt="Settings window, General pane">
+  <img src="screenshots/settings-devices.png" width="270" alt="Settings window, Devices pane: a switch per output and input device; Microsoft Teams Audio switched off">
   <img src="screenshots/settings-permissions.png" width="270" alt="Settings window, Permissions pane">
   <img src="screenshots/settings-about.png" width="270" alt="Settings window, About pane">
 </p>
@@ -131,5 +136,6 @@ The Output EQ editor looks the same, with the output device's name in the title 
 | Pane | What's in it | Code |
 | --- | --- | --- |
 | **General** | Launch at login; **Menu Bar Panel**: keep it open while an EQ editor is open; volume keys for outputs without volume control; **Reset All App Settings** | `GeneralSettingsPane` |
+| **Devices** | **Output Devices** and **Input Devices**: one switch per device (name, connection type). A device switched off is hidden in the menu bar panel's output and input pickers and in each app's output picker; it keeps working, and the device in use is always listed | `DevicesSettingsPane` |
 | **Permissions** | System Audio Recording and Accessibility, each with its state and a button to open System Settings | `PermissionsSettingsPane` |
 | **About** | Version, build, release (or build) date | `AboutSettingsPane` |

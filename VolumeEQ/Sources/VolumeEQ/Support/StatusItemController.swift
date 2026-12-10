@@ -23,6 +23,7 @@ final class StatusItemController: NSObject {
     /// Whether the open panel hangs from the menu bar icon (it is placed again when the screens change).
     private var openedFromStatusItem = false
     private let layout = PanelLayout()
+    private let interaction = ConsoleInteraction()
 
     init(model: MixerModel) {
         self.model = model
@@ -30,6 +31,7 @@ final class StatusItemController: NSObject {
         let content = MenuBarContentView()
             .environment(model)
             .environment(layout)
+            .environment(interaction)
             .environment(\.colorScheme, .dark)
             .background(StudioPalette.background)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -123,19 +125,16 @@ final class StatusItemController: NSObject {
     }
 
     private func show(beside rect: NSRect, edge: PanelRequest.Edge, screen: NSScreen?, gap: CGFloat) {
+        let visible = screen?.visibleFrame ?? rect
+        let bounds = PanelPlacement.bounds(in: visible)
+        // Narrow screen: fewer app strips at once (they scroll), so the devices on the right stay on screen.
+        layout.appsMaxWidth = ConsoleMetrics.appsLimit(available: bounds.width)
         // Size to the SwiftUI content before positioning (on first open AppKit hasn't measured it yet).
         if let content = panel.contentViewController?.view {
             let fitting = content.fittingSize
             if fitting.width > 0, fitting.height > 0 { panel.setContentSize(fitting) }
         }
-        let visible = screen?.visibleFrame ?? rect
-        let bounds = PanelPlacement.bounds(in: visible)
         panel.bounds = bounds
-        // Short screen: limit the apps list so the whole panel fits (it scrolls). It applies on the next layout,
-        // and the panel follows its content size.
-        layout.appsMaxHeight = PanelPlacement.appsMaxHeight(
-            panelHeight: panel.frame.height, appsHeight: layout.appsHeight, available: bounds.height
-        )
         panel.anchor(PanelPlacement.anchor(for: panel.frame.size, beside: rect, edge: edge, in: visible, gap: gap))
         lastOutsideClose = nil
         NSApp.activate()

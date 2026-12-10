@@ -19,7 +19,7 @@ first.
   - Through the app (`MixerModel` → `TapCoordinator` → `ProcessTap`) with a saved 30 % + output-device setting:
     tap started in 18 ms, −40.0 → −50.5 dBFS.
   - Fixed: `volumectl tap` tapped its own process when it belonged to the same app (the terminal).
-- [ ] **S** Listen: the tapped app's original sound is muted on the speakers, and the panel's per-app slider, EQ,
+- [ ] **S** Listen: the tapped app's original sound is muted on the speakers, and the panel's app faders, EQ,
   output picker and reset behave. (A meter on the speakers can't prove the mute: taps see audio before it is
   muted.) Needs a person.
 - [ ] **S** Verify software volume and the volume keys with an HDMI/DisplayPort output (the DELL U3818DW has no
@@ -33,14 +33,28 @@ first.
 
 ## Phase 1 — Audible bugs
 
-- [ ] **M** **Multichannel outputs lose 12 dB when processed.** On the Roland RC-505mk2 (8 output channels) a tap's
-  stereo mixdown averages the device channels into two (four per side): a left-only −12.04 dBFS tone arrives at
-  −24.1 dBFS, right silent (measured 2026-12-08 with `volumectl tap`, ×0.25 exactly). Everything VolumeEQ processes
-  on such a device (any EQ, volume or pan) plays 12 dB quieter than the original. Fix: tap in the device's own
-  format (`isMixdown = false`), take L/R from `kAudioDevicePropertyPreferredChannelsForStereo`, pass the other
-  channels through. First try: `CATapDescription(processes:deviceUID:stream:)` delivered silence, so check the
-  stream index and the per-app variant before switching; test on a 2-channel output too. Careful: tap experiments
-  on this device wedged coreaudiod once (see the stream-usage note below).
+- [x] **S** **VolumeEQ froze: clicking the menu bar icon did nothing** (2026-12-09, after a day of running). Core Audio
+  deadlock: Bluetooth headphones (WH-1000XM5) left headset mode (16 → 44.1 kHz), the HAL tore the old device down
+  and called our listeners on the main queue with `dispatch_sync`, while the main thread, reacting to the device
+  change, was creating a tap's aggregate device and waited for that same HAL lock. `AudioPropertyListener` now
+  registers on a private queue and hands notifications on to the main queue asynchronously; handlers never run
+  after `invalidate()`.
+- [x] **M** **Multichannel outputs lost 12 dB when processed** (2026-12-10). On the Roland RC-505mk2 (one 8-channel
+  stream) the system's stereo mixdown averages all channels, so stereo arrived at ×0.25: switching the Output EQ on
+  made the speakers quieter, switching it off jumped back up 3 s later (when the tap stopped), and with the EQ off
+  the meters, fed by the same mixdown, read 12 dB too low. Taps on devices with more than two channels now use the
+  device's own format and read its stereo pair (`kAudioDevicePropertyPreferredChannelsForStereo`). Measured with a
+  −50 dBFS tone: −62 before, −50.0 now, for the output tap, per-app taps and per-app routing to another device;
+  2-channel devices are unchanged. Tests: `MultichannelTests`.
+- [x] **S** **The output meter stood at the top (red) whatever played** (2026-12-10) on a WH-1000XM5 in headset mode: its
+  driver reports its volume as 5.9e31 dB, and the output meter is scaled by the device volume. `hardwareOutputGain`
+  now rejects values outside the device's range and lets the device convert its percentage instead (42 % = −18.5 dB).
+  Only the meter was wrong, never the audio.
+- [ ] **M** Channels beyond the stereo pair (surround, extra interface outputs) are mixed into left and right at
+  −3 dB while VolumeEQ processes a multichannel device. Pass them through on their own channels instead, with the
+  volume and mute applied.
+- [ ] **S** An app that stays on a multichannel device while another device is the default output still gets the
+  stereo mixdown, 12 dB too quiet (`AudioApp.multichannelSource`).
 - [x] **M** Switching an EQ on made everything quieter: automatic headroom lowered the whole signal by the curve's
   largest boost (−7.1 dB for Bass Boost), so the mids and highs dropped instead of the bass rising. Now the preamp
   stays at 0 dB, a boost or cut changes only its own frequencies, and the peak limiter (release now 0.5 s) catches
@@ -170,9 +184,9 @@ first.
 
 ## Phase 3 — Performance
 
-- [ ] **M** Meters re-render the whole panel 30× a second: `LevelMeters.levels` is one observed dictionary
-  (`LevelMeters.swift:30`), read in every `AppRowView` and the output section. Use one observable channel per key
-  and leaf meter views. Always reserve the meter's space, which also stops the panel from jumping when it opens.
+- [ ] **S** Every meter redraws 30× a second: `LevelMeters.levels` is one observed dictionary
+  (`LevelMeters.swift:30`), read by every `ChannelMeter`. Since the console layout (2026-12-10) only the meters
+  redraw, but all of them for each change: use one observable channel per key.
 - [ ] **M** Every slider drag event runs a full reconcile (`MixerModel.swift:716` → `reconcileTaps` →
   `coordinator.apply` + `updateVisibleApps` + `reconcileMonitors`), and `VerticalSlider` writes even unchanged
   values (`VerticalSlider.swift:41`). Add a parameter-only path straight to the route's processor.
@@ -180,7 +194,7 @@ first.
   Cache only non-nil, clear on a `coreaudiod` restart.
 - [ ] **M** Coarse observation: views read whole dictionaries (`settings(for:)`, `equalizer(for:)`), so one app's
   slider re-renders every row and open editor; device volume and EQ share `deviceSettings`.
-- [ ] **S** Meters draw about 1,000 rects per frame (`StereoLevelMeter.swift:31`, `VerticalLevelMeter.swift:31`).
+- [ ] **S** Meters draw about 1,000 rects per frame (`VerticalLevelMeter.swift:31`).
   Batch into a few paths per colour; one shared zone function.
 - [ ] **S** Meter taps run full output I/O writing zeros and keep Bluetooth devices awake 15 s after the panel
   closes (`StereoBufferBridge.swift:36`). Disable their output streams.
@@ -205,10 +219,10 @@ first.
 - [ ] **S** Concurrency: `ProcessTap` and `AudioPropertyListener` are `@unchecked Sendable` with unsynchronized
   state (`ProcessTap.swift:23`, `AudioPropertyListener.swift:7`). Make them `@MainActor`; add a main-queue listener
   factory that does the `assumeIsolated` wrap.
-- [ ] **S** The EQ read-modify-write (toggle, apply preset) is duplicated in four views (`OutputEqualizerRow`,
-  `AppDetailView`, `EqualizerView`, `EqualizerPresetActions`). Add `MixerModel.updateEqualizer(for:_:)`.
+- [ ] **S** The EQ read-modify-write (toggle, apply preset) is duplicated in three places (`ChannelProcessing`,
+  `EqualizerView`, `EqualizerPresetActions`). Add `MixerModel.updateEqualizer(for:_:)`.
 - [ ] **S** Shared helpers and constants: `VolumeSymbol` (copied in `MixerModel.swift:202`, `VolumeHUD.swift:87`),
-  `PercentLabel`, `PanelMetrics` (380 width, 92 name width…), meter floors, `48_000`, the 0.05 dB neutral
+  `PercentLabel`, meter floors, `48_000`, the 0.05 dB neutral
   threshold; `OSAllocatedUnfairLock` for the duplicated mailbox code in `AudioProcessor` and `BandAnalyzer`.
 - [ ] **S** Stop swallowing errors with `try?` (`MixerModel.swift:174`, `:176`, `:188`, `:198`, `SettingsStore`,
   `VolumeKeyMonitor.swift:51`); one `Logger` extension with fixed categories.
@@ -241,11 +255,11 @@ first.
 
 ## Phase 6 — Accessibility
 
-- [ ] **M** Labels and values: mute buttons ("Mute Spotify"), the app/device/balance sliders (percent value), the
-  expand chevron (expanded state), meters (app name) — `AppRowView.swift:29`, `MenuBarContentView.swift:109`.
+- [x] **M** Labels and values in the menu bar panel: every channel is a named group; mute and EQ buttons say On / Off,
+  faders their percentage, knobs their pan, meters their level (console layout, 2026-12-10).
 - [ ] **M** `VerticalSlider`: a band label ("1 kHz") and keyboard focus with arrow-key steps
   (`VerticalSlider.swift:50`); a value summary on `ResponseCurveView`.
-- [ ] **S** Focus: `.focusEffectDisabled()` hides the focus ring for keyboard users (`PanelMenu.swift:20`), and
+- [ ] **S** Focus: check that keyboard users can see the focus in the menu bar panel's channels, and
   `clearInitialFocus()` runs on every `didBecomeKey` (`WindowVisibilityReader.swift:55`). Clear focus only on first
   show; use `Toggle` in menus for native checked state; VoiceOver announcement for the volume HUD.
 

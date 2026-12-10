@@ -4,10 +4,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The equalizer preset dropdown: built-in presets, your saved presets, save/delete and AutoEq import.
-/// Shared by the menu bar panel (Output EQ row) and the equalizer editor so both offer exactly the same choices.
+/// Shared by the menu bar panel (every channel strip with an EQ) and the equalizer editor so both offer exactly the same choices.
 struct EqualizerPresetMenu: View {
     enum Style {
-        /// Plain text + chevron, matching the other dropdowns in the menu bar panel.
+        /// A slot in a channel strip, like the other dropdowns in the menu bar panel.
         case panel
         /// Standard bordered pop-up button, for regular windows.
         case window
@@ -21,7 +21,7 @@ struct EqualizerPresetMenu: View {
         let title = model.equalizer(for: target).presetName ?? "Custom"
         switch style {
         case .panel:
-            PanelMenu(title: title, maxCharacters: 20) { items }
+            PanelMenu(title: title, help: "Equalizer preset: \(title)") { items }
         case .window:
             Menu { items } label: { Text(title).lineLimit(1) }
                 .fixedSize()

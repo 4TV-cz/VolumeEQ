@@ -6,7 +6,7 @@ How the app, the engine and Core Audio fit together.
 
 ```
 ┌──────────────────────────── VolumeEQ.app (SwiftUI, LSUIElement) ────────────────────────────┐
-│  Menu bar panel ─ MenuBarContentView ─ AppRowView ─ EqualizerView ─ SettingsView            │
+│  Menu bar panel ─ MenuBarContentView ─ ChannelStrips ─ EqualizerView ─ SettingsView         │
 │        │                                                                                    │
 │        ▼                                                                                    │
 │  MixerModel (@MainActor @Observable) — single source of truth                               │
@@ -29,7 +29,7 @@ How the app, the engine and Core Audio fit together.
 ```
  Spotify ──▶ (output muted by the tap: muteBehavior = .mutedWhenTapped)
     │
-    └─▶ CATapDescription(stereoMixdownOfProcesses: [Spotify's process objects])
+    └─▶ CATapDescription(stereoMixdownOfProcesses: [Spotify's process objects])   (device format above 2 channels)
              │
              ▼
    private aggregate device  ─ main sub-device: chosen output (e.g. "MacBook Pro Speakers")

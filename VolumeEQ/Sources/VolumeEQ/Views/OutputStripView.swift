@@ -110,7 +110,7 @@ struct OutputStripView: View {
 }
 
 /// dBFS labels beside the output meters.
-private struct MeterScale: View {
+struct MeterScale: View {
     let floor: Double
 
     var body: some View {
@@ -216,6 +216,8 @@ struct RotaryKnob: View {
     var body: some View {
         Canvas { context, size in
             let radius = min(size.width, size.height) / 2
+            let scale = radius / 35 // drawn for a 70-point knob
+            let lineWidth = max(2.5, 4 * scale)
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             func point(_ degrees: Double, _ r: CGFloat) -> CGPoint {
                 let radians = degrees * .pi / 180
@@ -230,21 +232,21 @@ struct RotaryKnob: View {
                 }
                 return path
             }
-            let track = radius - 3
+            let track = radius - 3 * scale
             let current = Self.angle(for: value, in: range)
             let origin = Self.angle(for: defaultValue, in: range)
             context.stroke(arc(from: -Self.sweep / 2, to: Self.sweep / 2, radius: track),
-                           with: .color(.white.opacity(0.1)), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                           with: .color(.white.opacity(0.1)), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             if abs(current - origin) > 0.5 {
                 context.stroke(arc(from: origin, to: current, radius: track),
-                               with: .color(tint), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                               with: .color(tint), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
             }
             for degrees in [-Self.sweep / 2, 0, Self.sweep / 2] {
-                let dot = point(degrees, radius - 10)
+                let dot = point(degrees, radius - 10 * scale)
                 context.fill(Path(ellipseIn: CGRect(x: dot.x - 1, y: dot.y - 1, width: 2, height: 2)),
                              with: .color(.white.opacity(0.35)))
             }
-            let body = radius - 13
+            let body = radius - 13 * scale
             let bodyRect = CGRect(x: center.x - body, y: center.y - body, width: 2 * body, height: 2 * body)
             context.fill(Path(ellipseIn: bodyRect.offsetBy(dx: 0, dy: 2)), with: .color(.black.opacity(0.45)))
             context.fill(
@@ -258,7 +260,7 @@ struct RotaryKnob: View {
             var pointer = Path()
             pointer.move(to: point(current, body * 0.3))
             pointer.addLine(to: point(current, body * 0.85))
-            context.stroke(pointer, with: .color(.white), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            context.stroke(pointer, with: .color(.white), style: StrokeStyle(lineWidth: max(1.5, 2.5 * scale), lineCap: .round))
         }
         .contentShape(Circle())
         .gesture(

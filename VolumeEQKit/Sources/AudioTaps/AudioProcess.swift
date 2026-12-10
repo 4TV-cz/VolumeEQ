@@ -9,6 +9,8 @@ public struct AudioProcess: Identifiable, Hashable, Sendable {
     public let bundleID: String?
     public let isRunningOutput: Bool
     public let isRunningInput: Bool
+    /// The devices it plays to (empty while it doesn't play).
+    public let outputDeviceIDs: [AudioObjectID]
 
     public init(id: AudioObjectID) throws {
         self.id = id
@@ -17,6 +19,18 @@ public struct AudioProcess: Identifiable, Hashable, Sendable {
         self.bundleID = (bundleID?.isEmpty ?? true) ? nil : bundleID
         isRunningOutput = Self.flag(id, kAudioProcessPropertyIsRunningOutput)
         isRunningInput = Self.flag(id, kAudioProcessPropertyIsRunningInput)
+        let devices = AudioObject.address(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
+        outputDeviceIDs = ((try? AudioObject.getArray(id, devices, of: AudioObjectID.self)) ?? []).sorted()
+    }
+
+    /// For tests.
+    init(id: AudioObjectID, pid: pid_t, bundleID: String?, isRunningOutput: Bool, outputDeviceIDs: [AudioObjectID]) {
+        self.id = id
+        self.pid = pid
+        self.bundleID = bundleID
+        self.isRunningOutput = isRunningOutput
+        isRunningInput = false
+        self.outputDeviceIDs = outputDeviceIDs
     }
 
     /// The executable name from the kernel (fallback when there is no bundle).
