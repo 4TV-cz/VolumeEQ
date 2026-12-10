@@ -4,6 +4,7 @@ import SwiftUI
 /// The panes of the Settings window, in sidebar order.
 enum SettingsPane: String, CaseIterable, Identifiable {
     case general
+    case devices
     case permissions
     case about
 
@@ -12,6 +13,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: "General"
+        case .devices: "Devices"
         case .permissions: "Permissions"
         case .about: "About"
         }
@@ -20,6 +22,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .devices: "hifispeaker.2"
         case .permissions: "hand.raised"
         case .about: "info.circle"
         }
@@ -75,6 +78,7 @@ struct SettingsView: View {
     private var detail: some View {
         switch navigation.pane {
         case .general: GeneralSettingsPane(loginItem: loginItem, navigation: navigation)
+        case .devices: DevicesSettingsPane()
         case .permissions: PermissionsSettingsPane()
         case .about: AboutSettingsPane()
         }

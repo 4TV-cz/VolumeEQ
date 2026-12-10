@@ -105,6 +105,8 @@ final class SettingsStore {
         static let customPresets = "customPresets"
         static let volumeKeysEnabled = "volumeKeysEnabled"
         static let keepPanelOpenWhileEditing = "keepPanelOpenWhileEditing"
+        static let hiddenOutputDevices = "hiddenOutputDevices"
+        static let hiddenInputDevices = "hiddenInputDevices"
         static let legacySystemEqualizer = "systemEqualizer" // ≤ 0.1: one EQ for all devices
         static let importedLegacyDomain = "importedLegacyDomain"
         static let all = [
@@ -172,6 +174,18 @@ final class SettingsStore {
     var keepPanelOpenWhileEditing: Bool {
         get { defaults.object(forKey: Key.keepPanelOpenWhileEditing) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.keepPanelOpenWhileEditing) }
+    }
+
+    /// UIDs of the output devices hidden in the menu bar panel (Settings → Devices).
+    var hiddenOutputDevices: Set<String> {
+        get { Set(defaults.stringArray(forKey: Key.hiddenOutputDevices) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Key.hiddenOutputDevices) }
+    }
+
+    /// UIDs of the input devices hidden in the menu bar panel (Settings → Devices).
+    var hiddenInputDevices: Set<String> {
+        get { Set(defaults.stringArray(forKey: Key.hiddenInputDevices) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Key.hiddenInputDevices) }
     }
 
     /// The single system-wide EQ saved by version 0.1, for migration. Call `removeLegacySystemEqualizer()` once it

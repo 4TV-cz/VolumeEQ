@@ -119,15 +119,6 @@ enum PanelPlacement {
         )
     }
 
-    /// The apps list's height limit so a panel that is `panelHeight` tall with an apps list of `appsHeight` fits
-    /// into `available`: at most `AppsSection.maxHeight`, at least `minAppsHeight`.
-    static func appsMaxHeight(panelHeight: CGFloat, appsHeight: CGFloat, available: CGFloat) -> CGFloat {
-        let rest = max(0, panelHeight - appsHeight)
-        return min(AppsSection.maxHeight, max(minAppsHeight, available - rest))
-    }
-
-    static let minAppsHeight: CGFloat = 120
-
     /// `value` within `low…high`; when the range is empty (the panel doesn't fit) `low`, or `high` with `keepHigh`.
     static func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, keepHigh: Bool = false) -> CGFloat {
         guard high >= low else { return keepHigh ? high : low }

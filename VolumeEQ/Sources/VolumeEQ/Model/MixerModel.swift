@@ -75,6 +75,9 @@ final class MixerModel {
     private(set) var inputDevices: [AudioDevice] = []
     private(set) var defaultOutput: AudioDevice?
     private(set) var defaultInput: AudioDevice?
+    /// Devices hidden in the menu bar panel's pickers (Settings → Devices), by UID. They keep working.
+    private(set) var hiddenOutputDevices: Set<String>
+    private(set) var hiddenInputDevices: Set<String>
     /// Hardware volume, or VolumeEQ's software volume for devices without a volume control.
     private(set) var outputVolume: Float = 0
     private(set) var outputMuted = false
@@ -91,8 +94,6 @@ final class MixerModel {
     private(set) var customPresets: [CustomPreset]
     private(set) var tapErrors: [String: String] = [:]
     private(set) var permission: AudioCapturePermission.Status = .unknown
-    /// UI state: app rows whose detail area is open (kept while the menu bar panel is closed).
-    private(set) var expandedApps: Set<String> = []
 
     // MARK: Volume keys
     private(set) var volumeKeysEnabled: Bool
@@ -162,11 +163,47 @@ final class MixerModel {
         customPresets = store.customPresets
         volumeKeysEnabled = store.volumeKeysEnabled
         keepsPanelOpenWhileEditing = store.keepPanelOpenWhileEditing
+        hiddenOutputDevices = store.hiddenOutputDevices
+        hiddenInputDevices = store.hiddenInputDevices
     }
 
     func setKeepsPanelOpenWhileEditing(_ enabled: Bool) {
         keepsPanelOpenWhileEditing = enabled
         store.keepPanelOpenWhileEditing = enabled
+    }
+
+    // MARK: Hidden devices
+
+    func isHidden(_ device: AudioDevice, _ direction: AudioDirection) -> Bool {
+        (direction == .output ? hiddenOutputDevices : hiddenInputDevices).contains(device.uid)
+    }
+
+    func setHidden(_ hidden: Bool, _ device: AudioDevice, _ direction: AudioDirection) {
+        switch direction {
+        case .output:
+            if hidden { hiddenOutputDevices.insert(device.uid) } else { hiddenOutputDevices.remove(device.uid) }
+            store.hiddenOutputDevices = hiddenOutputDevices
+        case .input:
+            if hidden { hiddenInputDevices.insert(device.uid) } else { hiddenInputDevices.remove(device.uid) }
+            store.hiddenInputDevices = hiddenInputDevices
+        }
+    }
+
+    /// The devices a picker in the menu bar panel offers: all but the hidden ones. The device in use (`keeping`) is
+    /// always offered, so the picker can show it checked.
+    func pickerDevices(_ direction: AudioDirection, keeping uid: String?) -> [AudioDevice] {
+        direction == .output
+            ? Self.listed(outputDevices, uid: \.uid, hidden: hiddenOutputDevices, keeping: uid)
+            : Self.listed(inputDevices, uid: \.uid, hidden: hiddenInputDevices, keeping: uid)
+    }
+
+    nonisolated static func listed<Device>(
+        _ devices: [Device], uid: KeyPath<Device, String>, hidden: Set<String>, keeping kept: String?
+    ) -> [Device] {
+        devices.filter { device in
+            let uid = device[keyPath: uid]
+            return uid == kept || !hidden.contains(uid)
+        }
     }
 
     func start() {
@@ -321,12 +358,6 @@ final class MixerModel {
 
     func setOutputDevice(_ uid: String?, for app: AudioApp) {
         updateSettings(app.bundleID) { $0.outputDeviceUID = uid }
-    }
-
-    func toggleExpanded(_ app: AudioApp) {
-        if expandedApps.remove(app.bundleID) == nil {
-            expandedApps.insert(app.bundleID)
-        }
     }
 
     func reset(_ app: AudioApp) {
@@ -826,7 +857,17 @@ final class MixerModel {
                 || appSettings[app.bundleID]?.isDefault == false
                 || lastActive[app.bundleID].map { now.timeIntervalSince($0) < Self.recentActivityWindow } == true
         }
-        if visible != apps { apps = visible }
+        let next = metersVisible ? Self.keepingPlaces(of: apps, adding: visible, running: allApps) : visible
+        if next != apps { apps = next }
+    }
+
+    /// The apps to show while the panel is open: channel strips must not move under the pointer. Every app keeps its
+    /// place until it quits, even when it would no longer be listed, and new ones go to the end. The next time the
+    /// panel opens they are in order again.
+    nonisolated static func keepingPlaces(of shown: [AudioApp], adding visible: [AudioApp], running: [AudioApp]) -> [AudioApp] {
+        let kept = shown.compactMap { old in running.first { $0.bundleID == old.bundleID } }
+        let places = Set(kept.map(\.bundleID))
+        return kept + visible.filter { !places.contains($0.bundleID) }
     }
 
     private func housekeeping() {

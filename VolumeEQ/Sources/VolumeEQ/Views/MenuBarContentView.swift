@@ -1,27 +1,29 @@
-import AudioDevices
 import AudioTaps
 import SwiftUI
 
-/// The menu bar panel: what drops down from the menu bar icon (docs/screens.md).
+/// The menu bar panel: what drops down from the menu bar icon (docs/screens.md). A mixing console: the applications'
+/// channel strips on the left, the input and output devices on the right.
 struct MenuBarContentView: View {
     @Environment(MixerModel.self) private var model
+    @Environment(PanelLayout.self) private var layout: PanelLayout?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            DeviceVolumeSection(direction: .output)
-            DeviceVolumeSection(direction: .input)
-            Divider()
-            OutputEqualizerRow()
-            Divider()
-            AppsSection()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: ConsoleMetrics.sectionGap) {
+                AppsSection()
+                Rectangle().fill(StudioPalette.border).frame(width: 1)
+                DevicesSection()
+            }
+            .fixedSize()
+            ErrorMessages()
             if model.permission == .denied {
                 PermissionBanner()
             }
-            Divider()
             footer
         }
-        .padding(14)
-        .frame(width: 380)
+        // As wide as the console: long messages wrap instead of stretching the panel.
+        .frame(width: AppsSection.width(model, layout) + ConsoleMetrics.fixedWidth - 2 * ConsoleMetrics.padding)
+        .padding(ConsoleMetrics.padding)
         // Meters (and their listen-only taps) run only while the panel is actually on screen.
         .background(WindowVisibilityReader { visible in
             if visible {
@@ -66,148 +68,101 @@ struct SectionHeader: View {
 
     var body: some View {
         Text(title.uppercased())
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-    }
-}
-
-/// Default output or input device: picker, volume slider and mute.
-struct DeviceVolumeSection: View {
-    @Environment(MixerModel.self) private var model
-    let direction: AudioDirection
-
-    private var devices: [AudioDevice] { direction == .output ? model.outputDevices : model.inputDevices }
-    private var current: AudioDevice? { direction == .output ? model.defaultOutput : model.defaultInput }
-    private var volume: Float { direction == .output ? model.outputVolume : model.inputVolume }
-    private var isMuted: Bool { direction == .output ? model.outputMuted : model.inputMuted }
-    private var isSoftware: Bool { direction == .output && model.outputUsesSoftwareVolume }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                SectionHeader(title: direction == .output ? "Output" : "Input")
-                if isSoftware {
-                    Text("SOFTWARE VOLUME")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                        .help("This device has no volume control of its own; VolumeEQ adjusts the volume in software.")
-                }
-                Spacer()
-                PanelMenu(title: current?.name ?? "No device") {
-                    ForEach(devices) { device in
-                        CheckmarkItem(
-                            title: device.name,
-                            isSelected: device.id == current?.id,
-                            systemImage: device.transportType.symbolName(for: direction)
-                        ) {
-                            model.selectDefault(device, direction: direction)
-                        }
-                    }
-                }
-            }
-            HStack(spacing: 8) {
-                Button {
-                    model.toggleMute(direction: direction)
-                } label: {
-                    Image(systemName: muteSymbol)
-                        .frame(width: 18)
-                }
-                .buttonStyle(.borderless)
-                .help(isMuted ? "Unmute" : "Mute")
-
-                Slider(
-                    value: Binding(get: { Double(volume) }, set: { model.setVolume(Float($0), direction: direction) }),
-                    in: 0...1
-                )
-                Text("\(Int((volume * 100).rounded()))%")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 40, alignment: .trailing)
-            }
-            .disabled(current == nil || !model.canAdjustVolume(direction))
-            if direction == .output {
-                StereoLevelMeter(level: model.meters.levels[TapCoordinator.systemKey], rowHeight: 8, segmentPitch: 4.5)
-                    .help("Output level (left / right). Measured while VolumeEQ processes this output, e.g. with Output EQ on.")
-            }
-        }
-    }
-
-    private var muteSymbol: String {
-        if direction == .input { return isMuted ? "mic.slash.fill" : "mic.fill" }
-        return isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill"
-    }
-}
-
-/// EQ of the current default output device (each device remembers its own).
-struct OutputEqualizerRow: View {
-    @Environment(MixerModel.self) private var model
-
-    var body: some View {
-        if let target = model.defaultOutputTarget, let device = model.defaultOutput {
-            let equalizer = model.equalizer(for: target)
-            HStack {
-                Toggle(isOn: Binding(
-                    get: { model.equalizer(for: target).isEnabled },
-                    set: { enabled in
-                        var updated = model.equalizer(for: target)
-                        updated.isEnabled = enabled
-                        model.setEqualizer(updated, for: target)
-                    }
-                )) {
-                    // The device's name is already in the output picker right above.
-                    Text("Output EQ")
-                }
-                .help("Equalizer for everything played on \(device.name)")
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                Spacer(minLength: 8)
-                EqualizerPresetMenu(target: target, style: .panel)
-                    .opacity(equalizer.isEnabled ? 1 : 0.6)
-                Button("Edit…") { EqualizerView.present(.currentOutput, model: model) }
-                    .buttonStyle(.borderless)
-            }
-            if let error = model.tapErrors[TapCoordinator.systemKey] {
-                Text(error).font(.caption).foregroundStyle(.red)
-            }
-        }
+            .font(.system(size: 10, weight: .bold))
+            .tracking(1.2)
+            .foregroundStyle(StudioPalette.label)
+            .lineLimit(1)
+            .frame(height: 12)
     }
 }
 
 /// Layout limits the panel controller sets for the content (absent outside the menu bar panel).
 @MainActor @Observable
 final class PanelLayout {
-    /// The apps list never grows beyond this (lower on short screens).
-    var appsMaxHeight = AppsSection.maxHeight
-    /// The apps list's current height, as laid out.
-    var appsHeight: CGFloat = 0
+    /// The applications section never gets wider than this (less on narrow screens); more apps scroll.
+    var appsMaxWidth = ConsoleMetrics.maxAppsWidth
 }
 
+/// The left side of the console: one channel strip per app.
 struct AppsSection: View {
-    static let maxHeight: CGFloat = 360
-
     @Environment(MixerModel.self) private var model
     @Environment(PanelLayout.self) private var layout: PanelLayout?
 
+    /// All strips, up to what fits the screen.
+    static func width(_ model: MixerModel, _ layout: PanelLayout?) -> CGFloat {
+        min(ConsoleMetrics.appsWidth(count: model.apps.count), layout?.appsMaxWidth ?? ConsoleMetrics.maxAppsWidth)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let contentWidth = ConsoleMetrics.appsWidth(count: model.apps.count)
+        let width = Self.width(model, layout)
+        VStack(alignment: .leading, spacing: 6) {
             SectionHeader(title: "Applications")
             if model.apps.isEmpty {
                 Text("Apps appear here while they play audio.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(StudioPalette.panel.opacity(0.5)))
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.horizontal, showsIndicators: contentWidth > width) {
+                    HStack(alignment: .top, spacing: ConsoleMetrics.stripSpacing) {
                         ForEach(model.apps) { app in
-                            AppRowView(app: app)
+                            AppChannelStrip(app: app)
                         }
                     }
                 }
-                .frame(maxHeight: layout?.appsMaxHeight ?? Self.maxHeight)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { layout?.appsHeight = $0 }
+                .scrollDisabled(contentWidth <= width)
+                .frame(width: width)
             }
+        }
+    }
+}
+
+/// The right side of the console: the current input and output device.
+struct DevicesSection: View {
+    @Environment(MixerModel.self) private var model
+
+    var body: some View {
+        HStack(alignment: .top, spacing: ConsoleMetrics.stripSpacing) {
+            VStack(alignment: .leading, spacing: 6) {
+                SectionHeader(title: "Input")
+                DeviceChannelStrip(direction: .input)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    SectionHeader(title: "Output")
+                    Spacer(minLength: 0)
+                    if model.outputUsesSoftwareVolume {
+                        Text("SOFTWARE")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .help("This device has no volume control of its own; VolumeEQ adjusts the volume in software.")
+                            .accessibilityLabel("Software volume")
+                    }
+                }
+                .frame(width: ConsoleMetrics.outputWidth)
+                DeviceChannelStrip(direction: .output)
+            }
+        }
+    }
+}
+
+/// Why a strip's audio processing fails, in full under the console (the strip itself only has room for a mark).
+struct ErrorMessages: View {
+    @Environment(MixerModel.self) private var model
+
+    var body: some View {
+        let messages = [model.tapErrors[TapCoordinator.systemKey].map { "Output: \($0)" }].compactMap { $0 }
+            + model.apps.compactMap { app in model.tapErrors[app.bundleID].map { "\(app.name): \($0)" } }
+        if !messages.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(messages, id: \.self) { Text($0).font(.caption).foregroundStyle(.red) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

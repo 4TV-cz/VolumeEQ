@@ -6,7 +6,7 @@ How the app, the engine and Core Audio fit together.
 
 ```
 ┌──────────────────────────── VolumeEQ.app (SwiftUI, LSUIElement) ────────────────────────────┐
-│  Menu bar panel ─ MenuBarContentView ─ AppRowView ─ EqualizerView ─ SettingsView            │
+│  Menu bar panel ─ MenuBarContentView ─ ChannelStrips ─ EqualizerView ─ SettingsView         │
 │        │                                                                                    │
 │        ▼                                                                                    │
 │  MixerModel (@MainActor @Observable) — single source of truth                               │

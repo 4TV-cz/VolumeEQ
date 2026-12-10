@@ -19,7 +19,7 @@ first.
   - Through the app (`MixerModel` → `TapCoordinator` → `ProcessTap`) with a saved 30 % + output-device setting:
     tap started in 18 ms, −40.0 → −50.5 dBFS.
   - Fixed: `volumectl tap` tapped its own process when it belonged to the same app (the terminal).
-- [ ] **S** Listen: the tapped app's original sound is muted on the speakers, and the panel's per-app slider, EQ,
+- [ ] **S** Listen: the tapped app's original sound is muted on the speakers, and the panel's app faders, EQ,
   output picker and reset behave. (A meter on the speakers can't prove the mute: taps see audio before it is
   muted.) Needs a person.
 - [ ] **S** Verify software volume and the volume keys with an HDMI/DisplayPort output (the DELL U3818DW has no
@@ -184,9 +184,9 @@ first.
 
 ## Phase 3 — Performance
 
-- [ ] **M** Meters re-render the whole panel 30× a second: `LevelMeters.levels` is one observed dictionary
-  (`LevelMeters.swift:30`), read in every `AppRowView` and the output section. Use one observable channel per key
-  and leaf meter views. Always reserve the meter's space, which also stops the panel from jumping when it opens.
+- [ ] **S** Every meter redraws 30× a second: `LevelMeters.levels` is one observed dictionary
+  (`LevelMeters.swift:30`), read by every `ChannelMeter`. Since the console layout (2026-12-10) only the meters
+  redraw, but all of them for each change: use one observable channel per key.
 - [ ] **M** Every slider drag event runs a full reconcile (`MixerModel.swift:716` → `reconcileTaps` →
   `coordinator.apply` + `updateVisibleApps` + `reconcileMonitors`), and `VerticalSlider` writes even unchanged
   values (`VerticalSlider.swift:41`). Add a parameter-only path straight to the route's processor.
@@ -194,7 +194,7 @@ first.
   Cache only non-nil, clear on a `coreaudiod` restart.
 - [ ] **M** Coarse observation: views read whole dictionaries (`settings(for:)`, `equalizer(for:)`), so one app's
   slider re-renders every row and open editor; device volume and EQ share `deviceSettings`.
-- [ ] **S** Meters draw about 1,000 rects per frame (`StereoLevelMeter.swift:31`, `VerticalLevelMeter.swift:31`).
+- [ ] **S** Meters draw about 1,000 rects per frame (`VerticalLevelMeter.swift:31`).
   Batch into a few paths per colour; one shared zone function.
 - [ ] **S** Meter taps run full output I/O writing zeros and keep Bluetooth devices awake 15 s after the panel
   closes (`StereoBufferBridge.swift:36`). Disable their output streams.
@@ -219,10 +219,10 @@ first.
 - [ ] **S** Concurrency: `ProcessTap` and `AudioPropertyListener` are `@unchecked Sendable` with unsynchronized
   state (`ProcessTap.swift:23`, `AudioPropertyListener.swift:7`). Make them `@MainActor`; add a main-queue listener
   factory that does the `assumeIsolated` wrap.
-- [ ] **S** The EQ read-modify-write (toggle, apply preset) is duplicated in four views (`OutputEqualizerRow`,
-  `AppDetailView`, `EqualizerView`, `EqualizerPresetActions`). Add `MixerModel.updateEqualizer(for:_:)`.
+- [ ] **S** The EQ read-modify-write (toggle, apply preset) is duplicated in three places (`ChannelProcessing`,
+  `EqualizerView`, `EqualizerPresetActions`). Add `MixerModel.updateEqualizer(for:_:)`.
 - [ ] **S** Shared helpers and constants: `VolumeSymbol` (copied in `MixerModel.swift:202`, `VolumeHUD.swift:87`),
-  `PercentLabel`, `PanelMetrics` (380 width, 92 name width…), meter floors, `48_000`, the 0.05 dB neutral
+  `PercentLabel`, meter floors, `48_000`, the 0.05 dB neutral
   threshold; `OSAllocatedUnfairLock` for the duplicated mailbox code in `AudioProcessor` and `BandAnalyzer`.
 - [ ] **S** Stop swallowing errors with `try?` (`MixerModel.swift:174`, `:176`, `:188`, `:198`, `SettingsStore`,
   `VolumeKeyMonitor.swift:51`); one `Logger` extension with fixed categories.
@@ -255,11 +255,11 @@ first.
 
 ## Phase 6 — Accessibility
 
-- [ ] **M** Labels and values: mute buttons ("Mute Spotify"), the app/device/balance sliders (percent value), the
-  expand chevron (expanded state), meters (app name) — `AppRowView.swift:29`, `MenuBarContentView.swift:109`.
+- [x] **M** Labels and values in the menu bar panel: every channel is a named group; mute and EQ buttons say On / Off,
+  faders their percentage, knobs their pan, meters their level (console layout, 2026-12-10).
 - [ ] **M** `VerticalSlider`: a band label ("1 kHz") and keyboard focus with arrow-key steps
   (`VerticalSlider.swift:50`); a value summary on `ResponseCurveView`.
-- [ ] **S** Focus: `.focusEffectDisabled()` hides the focus ring for keyboard users (`PanelMenu.swift:20`), and
+- [ ] **S** Focus: check that keyboard users can see the focus in the menu bar panel's channels, and
   `clearInitialFocus()` runs on every `didBecomeKey` (`WindowVisibilityReader.swift:55`). Clear focus only on first
   show; use `Toggle` in menus for native checked state; VoiceOver announcement for the volume HUD.
 

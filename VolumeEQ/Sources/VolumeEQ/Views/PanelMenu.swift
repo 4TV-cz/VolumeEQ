@@ -1,30 +1,38 @@
 import SwiftUI
 
-/// The one dropdown style used throughout the menu bar panel: plain text with a chevron, no button border and no
-/// focus ring (like Control Center). Device pickers, the EQ preset picker and app output pickers all use it so they
-/// look identical.
+/// The one dropdown style used throughout the menu bar panel: a dark slot as wide as its channel strip, like the
+/// routing and insert slots of a mixing console. Device pickers, the EQ preset menu and app output pickers all use it.
 struct PanelMenu<Items: View>: View {
     let title: String
-    var maxCharacters = 26
+    /// Tooltip with the full text, when the slot is too narrow for it.
+    var help: String?
     @ViewBuilder let items: () -> Items
 
     var body: some View {
         Menu {
             items()
         } label: {
-            // The menu button is AppKit-backed and ignores SwiftUI frames on its label, so shorten long names here.
-            Text(Self.shortened(title, to: maxCharacters))
+            HStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(StudioPalette.label)
+            }
+            .foregroundStyle(.white.opacity(0.88))
+            .padding(.horizontal, 6)
+            .frame(height: 20)
+            .background(RoundedRectangle(cornerRadius: 4).fill(StudioPalette.plot))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(StudioPalette.border))
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
-        .focusEffectDisabled()
-        .fixedSize()
-        .help(title)
-    }
-
-    static func shortened(_ text: String, to limit: Int) -> String {
-        guard text.count > limit, limit > 1 else { return text }
-        return String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help(help ?? title)
     }
 }
 
