@@ -10,7 +10,7 @@ import Foundation
 ///
 ///     app process ──(muted at source)──✕
 ///          │
-///          └─ CATapDescription (stereo mixdown, mutedWhenTapped)
+///          └─ CATapDescription (stereo mixdown, or the device's own format; mutedWhenTapped)
 ///                 │
 ///          private aggregate device  [main sub-device = output device, sub-tap = our tap]
 ///                 │  IOProc: tap input → AudioProcessor → device output
@@ -22,13 +22,34 @@ import Foundation
 /// so tapped apps are never left muted.
 public final class ProcessTap: @unchecked Sendable {
     public enum Target: Hashable, Sendable {
-        /// Tap only these process objects (per-app control).
-        case processes([AudioObjectID])
+        /// Tap only these process objects (per-app control), whatever device they play to.
+        ///
+        /// `playingTo`: set it to the device they play to if that device has more than two channels
+        /// (`mainOutputStreamChannelCount`). The tap then reads only what goes to that device, in the device's own
+        /// format: the system's stereo mixdown averages all channels, so stereo on an 8-channel device would
+        /// arrive 12 dB too quiet.
+        case processes([AudioObjectID], playingTo: String? = nil)
         /// Tap everything except these process objects, whatever device it plays to.
         case allProcesses(excluding: [AudioObjectID])
-        /// Tap only audio headed to one output device (stereo mixdown), except these process objects.
+        /// Tap only audio headed to one output device, except these process objects.
         /// Used for per-device EQ and software volume; apps playing to other devices are left alone.
         case outputDevice(uid: String, excluding: [AudioObjectID])
+
+        /// The process objects of a per-app tap (empty for the other kinds).
+        public var processIDs: [AudioObjectID] {
+            if case .processes(let ids, _) = self { return ids }
+            return []
+        }
+
+        /// The one device this tap reads, if it is limited to one. It decides the tap's format, so a running tap
+        /// can't change it.
+        public var sourceDeviceUID: String? {
+            switch self {
+            case .processes(_, let uid): uid
+            case .outputDevice(let uid, _): uid
+            case .allProcesses: nil
+            }
+        }
     }
 
     public enum Mode: Hashable, Sendable {
@@ -55,6 +76,10 @@ public final class ProcessTap: @unchecked Sendable {
     private var deviceSampleRateListener: AudioPropertyListener?
     /// The HAL rejected the device-scoped monitor tap, so a global one runs instead (see `createTap`).
     private var usesGlobalFallback = false
+    /// The tapped device has more than two channels, so the tap delivers its own format instead of a stereo mixdown.
+    private var usesDeviceFormat = false
+    /// Where the tapped device plays left and right (matters only with `usesDeviceFormat`).
+    private var sourceChannels = StereoChannels.firstTwo
     private var aliveListeners: [AudioPropertyListener] = []
 
     /// Called on the main queue when the output device or the tap's aggregate stops being alive while the tap runs
@@ -148,11 +173,13 @@ public final class ProcessTap: @unchecked Sendable {
 
     private func makeDescription(for target: Target) -> CATapDescription {
         let description = switch target {
-        case .processes(let ids): CATapDescription(stereoMixdownOfProcesses: ids)
+        case .processes(let ids, nil): CATapDescription(stereoMixdownOfProcesses: ids)
+        case .processes(let ids, let uid?): CATapDescription(processes: ids, deviceUID: uid, stream: 0)
         case .allProcesses(let excluded): CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
         case .outputDevice(let uid, let excluded): CATapDescription(excludingProcesses: excluded, deviceUID: uid, stream: 0)
         }
-        if case .outputDevice = target {
+        // The mixdown averages *all* channels into two: fine on a stereo device, −12 dB on one with eight.
+        if target.sourceDeviceUID != nil, !usesDeviceFormat {
             description.isMixdown = true
             description.isMono = false
         }
@@ -164,6 +191,9 @@ public final class ProcessTap: @unchecked Sendable {
     }
 
     private func createTap() throws {
+        let source = target.sourceDeviceUID.flatMap(AudioSystem.deviceID(uid:))
+        usesDeviceFormat = source.map { AudioDevice.mainOutputStreamChannelCount($0) > 2 } ?? false
+        sourceChannels = source.map(AudioDevice.stereoOutputChannels) ?? .firstTwo
         var id = AudioObject.unknown
         var status = AudioHardwareCreateProcessTap(makeDescription(for: target), &id)
         if status != noErr, mode == .monitor, case .outputDevice(_, let excluded) = target {
@@ -222,8 +252,13 @@ public final class ProcessTap: @unchecked Sendable {
         let deviceInputs = outputDeviceID == AudioObject.unknown ? 0
             : (try? AudioObject.getArray(outputDeviceID, inputScope, of: AudioStreamID.self))?.count ?? 0
         let firstTapStream = min(deviceInputs, max(0, aggregateInputs - 1))
-        let bridge = StereoBufferBridge(firstInputBuffer: firstTapStream)
-        tapLog.info("Tap \(self.name, privacy: .public): \(aggregateInputs) input streams, tap from #\(firstTapStream)")
+        let bridge = StereoBufferBridge(
+            firstInputBuffer: firstTapStream,
+            inputChannels: sourceChannels,
+            outputChannels: outputDeviceID == AudioObject.unknown ? .firstTwo : AudioDevice.stereoOutputChannels(outputDeviceID)
+        )
+        let format = usesDeviceFormat ? "device format" : "stereo mixdown"
+        tapLog.info("Tap \(self.name, privacy: .public): \(aggregateInputs) input streams, tap from #\(firstTapStream), \(format, privacy: .public)")
         let processor = self.processor
         let writesOutput = mode == .process
 

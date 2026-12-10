@@ -39,14 +39,22 @@ first.
   change, was creating a tap's aggregate device and waited for that same HAL lock. `AudioPropertyListener` now
   registers on a private queue and hands notifications on to the main queue asynchronously; handlers never run
   after `invalidate()`.
-- [ ] **M** **Multichannel outputs lose 12 dB when processed.** On the Roland RC-505mk2 (8 output channels) a tap's
-  stereo mixdown averages the device channels into two (four per side): a left-only −12.04 dBFS tone arrives at
-  −24.1 dBFS, right silent (measured 2026-12-08 with `volumectl tap`, ×0.25 exactly). Everything VolumeEQ processes
-  on such a device (any EQ, volume or pan) plays 12 dB quieter than the original. Fix: tap in the device's own
-  format (`isMixdown = false`), take L/R from `kAudioDevicePropertyPreferredChannelsForStereo`, pass the other
-  channels through. First try: `CATapDescription(processes:deviceUID:stream:)` delivered silence, so check the
-  stream index and the per-app variant before switching; test on a 2-channel output too. Careful: tap experiments
-  on this device wedged coreaudiod once (see the stream-usage note below).
+- [x] **M** **Multichannel outputs lost 12 dB when processed** (2026-12-10). On the Roland RC-505mk2 (one 8-channel
+  stream) the system's stereo mixdown averages all channels, so stereo arrived at ×0.25: switching the Output EQ on
+  made the speakers quieter, switching it off jumped back up 3 s later (when the tap stopped), and with the EQ off
+  the meters, fed by the same mixdown, read 12 dB too low. Taps on devices with more than two channels now use the
+  device's own format and read its stereo pair (`kAudioDevicePropertyPreferredChannelsForStereo`). Measured with a
+  −50 dBFS tone: −62 before, −50.0 now, for the output tap, per-app taps and per-app routing to another device;
+  2-channel devices are unchanged. Tests: `MultichannelTests`.
+- [x] **S** **The output meter stood at the top (red) whatever played** (2026-12-10) on a WH-1000XM5 in headset mode: its
+  driver reports its volume as 5.9e31 dB, and the output meter is scaled by the device volume. `hardwareOutputGain`
+  now rejects values outside the device's range and lets the device convert its percentage instead (42 % = −18.5 dB).
+  Only the meter was wrong, never the audio.
+- [ ] **M** Channels beyond the stereo pair (surround, extra interface outputs) are mixed into left and right at
+  −3 dB while VolumeEQ processes a multichannel device. Pass them through on their own channels instead, with the
+  volume and mute applied.
+- [ ] **S** An app that stays on a multichannel device while another device is the default output still gets the
+  stereo mixdown, 12 dB too quiet (`AudioApp.multichannelSource`).
 - [x] **M** Switching an EQ on made everything quieter: automatic headroom lowered the whole signal by the curve's
   largest boost (−7.1 dB for Bass Boost), so the mids and highs dropped instead of the bass rising. Now the preamp
   stays at 0 dB, a boost or cut changes only its own frequencies, and the peak limiter (release now 0.5 s) catches

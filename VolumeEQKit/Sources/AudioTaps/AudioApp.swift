@@ -22,6 +22,17 @@ public struct AudioApp: Identifiable, Hashable, Sendable {
     public var isPlaying: Bool { processes.contains(where: \.isRunningOutput) }
     public var isRecording: Bool { processes.contains(where: \.isRunningInput) }
     public var processObjectIDs: [AudioObjectID] { processes.map(\.id).sorted() }
+    /// The devices its processes play to (empty while none plays).
+    public var outputDeviceIDs: Set<AudioObjectID> { Set(processes.flatMap(\.outputDeviceIDs)) }
+
+    /// The device to name in `ProcessTap.Target.processes(_:playingTo:)`: the default output if it has more than two
+    /// channels and the app plays nowhere else (an app that doesn't play yet is expected there).
+    ///
+    /// Otherwise nil, for a tap that follows the app to any device. That includes the moment the default output
+    /// changes: the app is still on the old device, and a tap bound to one device would lose it on the way.
+    public func multichannelSource(defaultOutput: AudioObjectID, uid: String, channelCount: Int) -> String? {
+        channelCount > 2 && outputDeviceIDs.isSubset(of: [defaultOutput]) ? uid : nil
+    }
 }
 
 @MainActor

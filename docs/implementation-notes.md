@@ -38,7 +38,14 @@ What isn't obvious from the code. [Architecture](architecture.md) has the big pi
   `AudioHardwareDestroyProcessTap`.
 * When an app spawns or loses helper processes, the tap is updated in place through `kAudioTapPropertyDescription`;
   a rebuild is the fallback. Changing an app's output device rebuilds its tap.
-* Output EQ per device: `CATapDescription(excludingProcesses:deviceUID:stream:)` with `isMixdown`, excluding
+* The stereo mixdown averages *all* channels of the device the app plays to, so stereo on an 8-channel interface
+  arrives at a quarter of its level (−12 dB). If that device's first output stream has more than two channels, the
+  tap is bound to the device instead (`CATapDescription(processes:deviceUID:stream:)`, no mixdown) and delivers the
+  device's own format; `StereoBufferBridge` reads the device's stereo pair and mixes any other channels into both
+  sides at −3 dB. Such a tap hears only that one device, so it is used only while the app plays to the default
+  output and nowhere else (`AudioApp.multichannelSource`); otherwise the mixdown follows the app anywhere.
+* Output EQ per device: `CATapDescription(excludingProcesses:deviceUID:stream:)` with `isMixdown` (device format
+  above two channels), excluding
   VolumeEQ itself and every app with its own tap. Per-app chains append their output device's chain (EQ, software
   volume), so each app is processed exactly once.
 

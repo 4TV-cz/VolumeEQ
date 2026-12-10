@@ -24,7 +24,7 @@ extension ProcessTap: TapSession {}
 ///
 /// Call `apply(_:)` with the full desired state whenever anything changes (settings, devices, processes).
 /// - Parameter-only changes are pushed to the running processor without touching the HAL.
-/// - A changed process list updates the tap in place; a changed output device or mode replaces the tap
+/// - A changed process list updates the tap in place; a changed output device, source device or mode replaces the tap
 ///   (the new one starts before the old one stops, so the app is never heard unprocessed).
 /// - A removed route *drains*: it plays its `drainParameters` for `teardownDelay`, so dragging a slider back
 ///   through 100 % doesn't rebuild the tap. Meanwhile its processes stay excluded from output-device taps.
@@ -170,7 +170,8 @@ public final class TapCoordinator {
         session.removal?.cancel()
         session.removal = nil
 
-        if session.route.outputDeviceUID != route.outputDeviceUID || session.route.mode != route.mode {
+        if session.route.outputDeviceUID != route.outputDeviceUID || session.route.mode != route.mode
+            || session.route.target.sourceDeviceUID != route.target.sourceDeviceUID {
             restart(key, session, route)
             return
         }
@@ -280,10 +281,7 @@ public final class TapCoordinator {
 
     /// Processes held by draining process-mode taps (still muted by them).
     private func drainingProcesses() -> [AudioObjectID] {
-        sessions.values.filter { $0.isDraining && $0.route.mode == .process }.flatMap { session -> [AudioObjectID] in
-            if case .processes(let ids) = session.route.target { return ids }
-            return []
-        }
+        sessions.values.filter { $0.isDraining && $0.route.mode == .process }.flatMap(\.route.target.processIDs)
     }
 
     private static func order(_ route: Route) -> Int {

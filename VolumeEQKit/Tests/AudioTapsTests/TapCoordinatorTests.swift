@@ -125,6 +125,17 @@ import Testing
         #expect(coordinator.processor(for: "app") === recorder.sessions.last?.processor)
     }
 
+    /// The source device decides the tap's format, so it can't be updated in place.
+    @Test func sourceDeviceChangeReplacesTheTap() {
+        let coordinator = makeCoordinator()
+        var route = appRoute()
+        coordinator.apply(["app": route])
+        route.target = .processes([10, 11], playingTo: "interface")
+        coordinator.apply(["app": route])
+        #expect(recorder.events == ["start app → speakers", "start app → speakers", "stop app → speakers"])
+        #expect(recorder.sessions.last?.target == .processes([10, 11], playingTo: "interface"))
+    }
+
     @Test func perAppRoutesAreAppliedBeforeTheOutputRoute() {
         let coordinator = makeCoordinator()
         // "a" sorts before "app" and "z" after it: the order must come from the target kind, not the key.

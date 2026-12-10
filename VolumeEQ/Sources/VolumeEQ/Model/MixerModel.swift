@@ -122,8 +122,10 @@ final class MixerModel {
     @ObservationIgnored private var systemListeners: [AudioPropertyListener] = []
     /// The visible devices at the last reload (see `deviceListChanged`).
     @ObservationIgnored private var knownDevices: [AudioDevice] = []
+    /// Channels of the default output's main stream (see `ProcessTap.Target.processes`).
+    @ObservationIgnored private var defaultOutputChannels = 0
     @ObservationIgnored private var volumeListeners: [AudioPropertyListener] = []
-    @ObservationIgnored private var processListeners: [AudioObjectID: AudioPropertyListener] = [:]
+    @ObservationIgnored private var processListeners: [AudioObjectID: [AudioPropertyListener]] = [:]
     @ObservationIgnored private var housekeepingTimer: Timer?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var metersVisible = false
@@ -469,10 +471,7 @@ final class MixerModel {
            metersVisible || editedDevices.contains(defaultUID),
            let ownProcess = AudioProcessList.currentProcessObjectID {
             // Everything headed to the output except VolumeEQ's own (already metered) per-app streams.
-            let processed = processingRoutes.values.flatMap { route -> [AudioObjectID] in
-                if case .processes(let ids) = route.target { return ids }
-                return []
-            }
+            let processed = processingRoutes.values.flatMap(\.target.processIDs)
             routes[Self.outputMonitorKey] = TapCoordinator.Route(
                 name: "VolumeEQ Meter Output",
                 target: .outputDevice(uid: defaultUID, excluding: [ownProcess] + processed),
@@ -484,7 +483,7 @@ final class MixerModel {
             && ((metersVisible && apps.contains { $0.bundleID == app.bundleID }) || editedApps.contains(app.bundleID)) {
             routes[app.bundleID] = TapCoordinator.Route(
                 name: "VolumeEQ Meter \(app.name)",
-                target: .processes(app.processObjectIDs),
+                target: tapTarget(for: app),
                 outputDeviceUID: defaultUID,
                 mode: .monitor
             )
@@ -739,6 +738,7 @@ final class MixerModel {
         let inputID = try? AudioSystem.defaultDeviceID(.input)
         defaultOutput = outputDevices.first { $0.id == outputID }
         defaultInput = inputDevices.first { $0.id == inputID }
+        defaultOutputChannels = defaultOutput.map { AudioDevice.mainOutputStreamChannelCount($0.id) } ?? 0
         migrateLegacySystemEqualizer()
         installVolumeListeners()
         refreshVolumes()
@@ -809,9 +809,13 @@ final class MixerModel {
             processListeners[id] = nil
         }
         for id in ids where processListeners[id] == nil {
-            processListeners[id] = listen(id, AudioObject.address(kAudioProcessPropertyIsRunningOutput)) {
-                $0.scheduleProcessReload()
-            }
+            processListeners[id] = [
+                listen(id, AudioObject.address(kAudioProcessPropertyIsRunningOutput)) { $0.scheduleProcessReload() },
+                // It moved to another device, which may need another kind of tap (`tapTarget(for:)`).
+                listen(id, AudioObject.address(kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)) {
+                    $0.scheduleProcessReload()
+                },
+            ].compactMap { $0 }
         }
     }
 
@@ -890,6 +894,12 @@ final class MixerModel {
         )
     }
 
+    private func tapTarget(for app: AudioApp) -> ProcessTap.Target {
+        .processes(app.processObjectIDs, playingTo: defaultOutput.flatMap {
+            app.multichannelSource(defaultOutput: $0.id, uid: $0.uid, channelCount: defaultOutputChannels)
+        })
+    }
+
     /// Computes which taps should exist and hands that to the coordinator (which diffs against what runs).
     private func reconcileTaps() {
         guard let defaultUID = defaultOutput?.uid else {
@@ -919,7 +929,7 @@ final class MixerModel {
             let balance = ProcessorParameters.combinedBalance(settings.balance, chain.balance)
             routes[app.bundleID] = TapCoordinator.Route(
                 name: "VolumeEQ \(app.name)",
-                target: .processes(app.processObjectIDs),
+                target: tapTarget(for: app),
                 outputDeviceUID: output,
                 parameters: ProcessorParameters(
                     volume: settings.volume * chain.gain * balance.gain,

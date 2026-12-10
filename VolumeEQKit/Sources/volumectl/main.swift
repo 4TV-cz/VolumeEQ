@@ -216,7 +216,12 @@ enum CLI {
             let own = AudioProcessList.currentProcessObjectID
             let processes = app.processObjectIDs.filter { $0 != own }
             guard !processes.isEmpty else { throw CLIError("\(app.name) has no audio processes besides volumectl.") }
-            target = .processes(processes)
+            let source = AudioSystem.defaultDevice(.output).flatMap {
+                app.multichannelSource(
+                    defaultOutput: $0.id, uid: $0.uid, channelCount: AudioDevice.mainOutputStreamChannelCount($0.id)
+                )
+            }
+            target = .processes(processes, playingTo: source)
         }
 
         let processor = AudioProcessor(parameters: parameters)
