@@ -33,6 +33,12 @@ first.
 
 ## Phase 1 — Audible bugs
 
+- [x] **S** **VolumeEQ froze: clicking the menu bar icon did nothing** (2026-12-09, after a day of running). Core Audio
+  deadlock: Bluetooth headphones (WH-1000XM5) left headset mode (16 → 44.1 kHz), the HAL tore the old device down
+  and called our listeners on the main queue with `dispatch_sync`, while the main thread, reacting to the device
+  change, was creating a tap's aggregate device and waited for that same HAL lock. `AudioPropertyListener` now
+  registers on a private queue and hands notifications on to the main queue asynchronously; handlers never run
+  after `invalidate()`.
 - [ ] **M** **Multichannel outputs lose 12 dB when processed.** On the Roland RC-505mk2 (8 output channels) a tap's
   stereo mixdown averages the device channels into two (four per side): a left-only −12.04 dBFS tone arrives at
   −24.1 dBFS, right silent (measured 2026-12-08 with `volumectl tap`, ×0.25 exactly). Everything VolumeEQ processes
